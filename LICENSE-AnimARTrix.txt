@@ -1,4 +1,4 @@
-AnimARTrix animations (animations\animartrix_lib.py and animations\scripts\animartrix_*.py)
+AnimARTrix animations (animartrix_lib.py and animartrix_*.py in this pack)
 ============================================================================================
 
 Original work: AnimARTrix by Stefan Petrick, 2023
@@ -6,7 +6,7 @@ Original work: AnimARTrix by Stefan Petrick, 2023
 Extended animation set and C++ class port by Will Tatam (netmindz)
   https://github.com/netmindz/animartrix
 
-Licence: Creative Commons Attribution-NonCommercial
+Licence of the upstream works:
   netmindz/animartrix: CC BY-NC 3.0   https://creativecommons.org/licenses/by-nc/3.0/
   StefanPetrick/animartrix: CC BY-NC-SA 4.0   https://creativecommons.org/licenses/by-nc-sa/4.0/
 
@@ -19,3 +19,7 @@ render_value, blend modes) and each animation were translated from C++ to
 Python/numpy so a whole panel is computed at once, and distances are measured
 relative to the panel's shorter side so the animations keep their intended
 scale on any panel size or shape. The formulas themselves are unchanged.
+
+Licence of this Python port: because it adapts Stefan Petrick's work, it is shared
+under the same terms, Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+(https://creativecommons.org/licenses/by-nc-sa/4.0/). Non-commercial use only.
