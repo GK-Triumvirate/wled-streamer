@@ -1,0 +1,21 @@
+AnimARTrix animations (animations\animartrix_lib.py and animations\scripts\animartrix_*.py)
+============================================================================================
+
+Original work: AnimARTrix by Stefan Petrick, 2023
+  https://github.com/StefanPetrick/animartrix
+Extended animation set and C++ class port by Will Tatam (netmindz)
+  https://github.com/netmindz/animartrix
+
+Licence: Creative Commons Attribution-NonCommercial
+  netmindz/animartrix: CC BY-NC 3.0   https://creativecommons.org/licenses/by-nc/3.0/
+  StefanPetrick/animartrix: CC BY-NC-SA 4.0   https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+You may use, share and adapt these animations for NON-COMMERCIAL purposes,
+with credit to Stefan Petrick. Commercial use needs a licence from Stefan
+Petrick (see his GitHub page).
+
+Changes made for WLED Streamer: the engine (Perlin noise, oscillators,
+render_value, blend modes) and each animation were translated from C++ to
+Python/numpy so a whole panel is computed at once, and distances are measured
+relative to the panel's shorter side so the animations keep their intended
+scale on any panel size or shape. The formulas themselves are unchanged.
