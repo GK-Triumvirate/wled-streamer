@@ -15,8 +15,9 @@ Both share one engine, `wled_core.py`. Setup, features and upgrade steps are in
 ## Licence
 
 GNU GPL v3, see [LICENSE](LICENSE). Third-party parts are listed in
-[NOTICE.txt](NOTICE.txt). The AnimARTrix animations are a separate optional
-pack because their non-commercial licence can't be combined with the GPL.
+[NOTICE.txt](NOTICE.txt). The 52 AnimARTrix animations are a separate optional
+pack on the [`animartrix-pack` branch](../../tree/animartrix-pack), because their
+non-commercial licence can't be combined with the GPL.
 
 Most of this program was written with an AI assistant (Anthropic's Claude) at
 the direction of the project's author.

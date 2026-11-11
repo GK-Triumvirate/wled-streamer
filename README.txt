@@ -270,9 +270,11 @@ C:\ProgramData\WLEDStreamer\animations for the server). They show up in the
 list as your own. The built-in ones in animations\scripts are good examples.
 
 Optional AnimARTrix pack: 52 more animations (Stefan Petrick's AnimARTrix)
-are a separate download, WLEDStreamer-AnimARTrix-pack.zip, because their
-licence is non-commercial-only and can't be combined with the GPL. Copy the
-pack's files into that same data "animations" folder and restart.
+are a separate download because their licence is non-commercial-only and
+can't be combined with the GPL. Get them from the "animartrix-pack" branch:
+https://github.com/GK-Triumvirate/wled-streamer/tree/animartrix-pack
+(Code > Download ZIP). Copy the pack's files into that same data
+"animations" folder and restart.
 
 
 Security notes (web server)
