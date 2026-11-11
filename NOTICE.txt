@@ -1,0 +1,43 @@
+WLED Streamer - third-party notices
+===================================
+
+Included in this source tree
+----------------------------
+animations/scripting.py and 18 animations in animations/scripts
+    from DDP Streamer by Bob Kojima - https://github.com/bobko69/ddp-streamer
+    GNU GPL v3 (LICENSE / animations/LICENSE-GPL-3.0.txt)
+animations/aurora_lib.py and animations/scripts/aurora_*.py
+    ported from Aurora by Jason Coon and contributors - https://github.com/pixelmatix/aurora
+    MIT (animations/LICENSE-Aurora-MIT.txt)
+animations/fonts
+    Anton, Archivo Black, Barlow Semi Condensed, Comic Neue, Inter, JetBrains Mono,
+    Noto Sans, Press Start 2P - SIL Open Font License 1.1
+    DejaVu Sans - Bitstream Vera / DejaVu licence
+    (each licence is in animations/fonts/licenses)
+
+Not included (separate optional download)
+-----------------------------------------
+AnimARTrix animation pack - Stefan Petrick / Will Tatam (netmindz)
+    Creative Commons BY-NC (non-commercial only); not GPL-compatible, so it is
+    distributed separately and is not part of this program.
+
+Libraries installed with pip (not copied into this tree)
+--------------------------------------------------------
+Check each project's own licence file for the authoritative terms.
+    Pillow                  MIT-CMU (HPND)
+    NumPy                   BSD 3-Clause
+    OpenCV (opencv-python)  Apache 2.0 (bundles FFmpeg libraries, LGPL)
+    pystray                 LGPL v3            (desktop app only)
+    yt-dlp                  Unlicense
+    icalendar               BSD 2-Clause
+    recurring-ical-events   LGPL v3
+    tzdata                  Apache 2.0
+    PyInstaller             GPL v2 with an exception allowing any licence for built programs
+An .exe built with build_exe.bat / build_server_exe.bat contains these libraries;
+if you give that .exe to others, the GPL v3 asks you to offer this source too.
+
+Services used at run time
+-------------------------
+Open-Meteo (weather), Bluesky public API, iCal calendar links you provide.
+Yahoo Finance, ESPN scoreboards and YouTube (through yt-dlp) are unofficial,
+undocumented uses of those services.

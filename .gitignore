@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+*.exe
+animations/animartrix_lib.py
+animations/scripts/animartrix_*.py

@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101014">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>WLED Streamer</title>
+<style>
+  :root {
+    --bg: #101014; --panel: #1a1a20; --panel2: #23232b; --line: #2e2e38; --text: #ececf1; --dim: #9a9aa8;
+    --accent: #5b8cff; --go: #2fbf71; --stop: #e5484d; --warn: #f5a524; --radius: 14px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  header { position: sticky; top: 0; z-index: 5; background: rgba(16,16,20,.92); backdrop-filter: blur(8px);
+    padding: calc(10px + env(safe-area-inset-top)) 16px 10px; display: flex; align-items: center; gap: 10px;
+    border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; flex: 1; display: flex; align-items: center; gap: 8px; white-space: nowrap;
+    min-width: 0; }
+  header h1 .t { display: flex; flex-direction: column; line-height: 1.15; }
+  header h1 img { width: 26px; height: 26px; border-radius: 6px; }
+  .sub { color: var(--dim); font-size: 13px; font-weight: normal; }
+  main { padding: 12px 12px calc(90px + env(safe-area-inset-bottom)); max-width: 760px; margin: 0 auto; }
+  .btn { border: 0; border-radius: 10px; padding: 10px 14px; background: var(--panel2); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 42px; }
+  .btn:active { transform: scale(.97); }
+  .btn.go { background: var(--go); color: #06150d; font-weight: 600; }
+  .btn.stop { background: var(--stop); color: #fff; font-weight: 600; }
+  .btn.accent { background: var(--accent); color: #fff; font-weight: 600; }
+  .btn.ghost { background: transparent; border: 1px solid var(--line); }
+  .btn.small { min-height: 34px; padding: 6px 10px; font-size: 14px; }
+  .btn[disabled] { opacity: .45; pointer-events: none; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px;
+    margin-bottom: 12px; display: grid; grid-template-columns: 120px 1fr; gap: 12px; }
+  .thumb { width: 120px; aspect-ratio: 1; background: #000; border-radius: 10px; overflow: hidden;
+    display: flex; align-items: center; justify-content: center; }
+  .thumb img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+  .thumb .off { color: #444; font-size: 34px; }
+  .card h2 { margin: 0; font-size: 17px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .meta { color: var(--dim); font-size: 13px; margin: 3px 0 8px; overflow-wrap: anywhere; }
+  .pill { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--panel2); color: var(--dim);
+    font-weight: normal; }
+  .pill.streaming { background: rgba(47,191,113,.18); color: #6fe3a5; }
+  .pill.error { background: rgba(229,72,77,.18); color: #ff8a8d; }
+  .pill.waiting { background: rgba(245,165,36,.16); color: #ffc766; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .bri { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--dim); font-size: 13px; }
+  .bri input { flex: 1; }
+  input[type=range] { accent-color: var(--accent); width: 100%; }
+  .empty { text-align: center; color: var(--dim); padding: 40px 16px; }
+  .fab { position: fixed; left: 0; right: 0; margin: 0 auto; width: max-content; bottom: calc(16px + env(safe-area-inset-bottom));
+    box-shadow: 0 6px 24px rgba(0,0,0,.5); z-index: 4; }
+  /* editor sheet */
+  .sheet { position: fixed; inset: 0; background: var(--bg); z-index: 10; overflow-y: auto; display: none; }
+  .sheet.open { display: block; }
+  .sheet header { justify-content: space-between; }
+  .sec { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin: 12px 0; }
+  .sec h3 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
+  label.f { display: block; margin: 10px 0 4px; font-size: 14px; color: var(--dim); }
+  .in, select.in { width: 100%; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px; min-height: 42px; }
+  .in:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+  .seg { display: flex; background: var(--panel2); border-radius: 10px; padding: 3px; gap: 3px; }
+  .seg button { flex: 1; border: 0; background: transparent; border-radius: 8px; padding: 8px; min-height: 38px; }
+  .seg button.on { background: var(--accent); color: #fff; font-weight: 600; }
+  .note { color: var(--dim); font-size: 13px; margin-top: 6px; }
+  .ok { color: #6fe3a5; } .bad { color: #ff8a8d; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .media { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; margin-top: 8px; }
+  .media button { background: #000; border: 2px solid transparent; border-radius: 10px; padding: 0; overflow: hidden;
+    aspect-ratio: 1; position: relative; }
+  .media button.on { border-color: var(--accent); }
+  .media img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+  .media span { position: absolute; left: 0; right: 0; bottom: 0; font-size: 11px; background: rgba(0,0,0,.65);
+    padding: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .preview { background: #000; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+    min-height: 120px; margin: 10px 0; overflow: hidden; }
+  .preview img { width: 100%; max-height: 300px; object-fit: contain; image-rendering: pixelated; }
+  .param { display: grid; grid-template-columns: 110px 1fr 52px; gap: 8px; align-items: center; margin: 8px 0; }
+  .param .v { text-align: right; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .param input[type=color] { width: 56px; height: 36px; border: 0; background: none; padding: 0; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: var(--panel2); border-radius: 99px; padding: 6px 12px;
+    font-size: 14px; min-height: 36px; }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0; }
+  #srcSeg { flex-wrap: wrap; } #srcSeg button { flex: 1 1 30%; }
+  #infoSheet { z-index: 12; }
+  .ipv { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 8px 12px 4px; border-bottom: 1px solid var(--line); }
+  .ipv .preview { margin: 6px 0; min-height: 90px; }
+  textarea.in { min-height: 76px; font-size: 13px; resize: vertical; }
+  .colors { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .colors label { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--panel2);
+    border-radius: 10px; padding: 6px 10px; font-size: 14px; }
+  .colors input { width: 44px; height: 30px; border: 0; background: none; padding: 0; }
+  .switch input { width: 48px; height: 28px; accent-color: var(--accent); }
+  .bar { position: sticky; bottom: 0; background: rgba(16,16,20,.95); backdrop-filter: blur(8px);
+    border-top: 1px solid var(--line); padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    display: flex; gap: 8px; }
+  .bar .btn { flex: 1; }
+  .toast { position: fixed; left: 50%; top: calc(14px + env(safe-area-inset-top)); transform: translateX(-50%);
+    background: var(--panel2); border: 1px solid var(--line); padding: 10px 14px; border-radius: 10px; z-index: 50;
+    max-width: 92vw; box-shadow: 0 6px 24px rgba(0,0,0,.5); display: none; }
+  .toast.show { display: block; } .toast.err { border-color: var(--stop); }
+  progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
+  @media (max-width: 420px) { .card { grid-template-columns: 96px 1fr; } .thumb { width: 96px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1><img src="/icon.png" alt=""><span class="t">WLED Streamer<span class="sub" id="summary"></span></span></h1>
+  <button class="btn small go" id="startAll">▶ All</button>
+  <button class="btn small stop" id="stopAll">■ All</button>
+</header>
+<main id="list"></main>
+<button class="btn accent fab" id="addBtn">＋ Add receiver</button>
+
+<!-- editor -->
+<div class="sheet" id="sheet">
+  <header>
+    <button class="btn small ghost" id="closeBtn">✕</button>
+    <h1 id="edTitle" style="flex:1;justify-content:center">Receiver</h1>
+    <button class="btn small accent" id="saveBtn">Save</button>
+  </header>
+  <main style="padding-bottom:20px">
+    <div class="sec">
+      <h3>Receiver</h3>
+      <label class="f" for="fName">Name</label>
+      <input class="in" id="fName" placeholder="e.g. Hallway panel">
+      <label class="f" for="fHost">IP address or hostname</label>
+      <div class="row" style="flex-wrap:nowrap">
+        <input class="in" id="fHost" placeholder="192.168.1.50" inputmode="url" autocapitalize="off" autocorrect="off">
+        <button class="btn" id="testBtn">Test</button>
+      </div>
+      <div class="note" id="testNote"></div>
+      <label class="f">Device</label>
+      <div class="seg" id="devSeg">
+        <button data-v="wled">WLED</button>
+        <button data-v="moonlight">MoonLight</button>
+      </div>
+      <label class="f" for="fLayout">Pixel layout</label>
+      <select class="in" id="fLayout">
+        <option value="matrix">Plain matrix (any panel or grid)</option>
+        <option value="triumvirate">LED Triumvirate cube (3 × 64×64)</option>
+      </select>
+      <div id="sizeBox">
+        <label class="f" for="fSize">Matrix size (width x height)</label>
+        <input class="in" id="fSize" placeholder="128x128" autocapitalize="off">
+      </div>
+      <div id="triBox" hidden>
+        <div class="note">Pictures are drawn on a 128×128 canvas and folded onto the cube's three faces.
+          Set which face each panel in the chain is, and how it's turned.</div>
+        <div id="triRows"></div>
+      </div>
+      <div id="mlBox" hidden>
+        <label class="f" for="fMlStream">Stream layer (holds Network Receive)</label>
+        <input class="in" id="fMlStream" placeholder="Stream" autocapitalize="off" autocorrect="off">
+        <label class="f" for="fMlEffects">Your effects layer (switched off while streaming)</label>
+        <input class="in" id="fMlEffects" placeholder="Layer" list="mlLayers" autocapitalize="off" autocorrect="off">
+        <datalist id="mlLayers"></datalist>
+        <div class="row" style="margin-top:10px"><button class="btn" id="mlSetupBtn">Set up on device</button></div>
+        <div class="note" id="mlNote"></div>
+      </div>
+    </div>
+
+    <div class="sec">
+      <h3>Content</h3>
+      <div class="seg" id="srcSeg">
+        <button data-v="file">GIF / video</button>
+        <button data-v="animation">Animation</button>
+        <button data-v="youtube">YouTube</button>
+        <button data-v="info">Clock &amp; info</button>
+        <button data-v="bluesky">Bluesky</button>
+        <button data-v="folder">Folder</button>
+      </div>
+
+      <div id="folderBox" hidden>
+        <label class="f" for="fFolder">Folder on the server</label>
+        <input class="in" id="fFolder" placeholder="Empty = your uploaded GIFs and videos" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <div class="grid2">
+          <div><label class="f" for="fFolderMin">Change every (minutes)</label>
+            <input class="in" id="fFolderMin" type="number" min="0.1" max="1440" step="0.5"></div>
+          <div><label class="f">Order</label>
+            <div class="seg" id="folderOrder"><button data-v="order">In order</button><button data-v="shuffle">Shuffle</button></div></div>
+        </div>
+        <div class="switch"><span>Include subfolders</span><input type="checkbox" id="fFolderSub"></div>
+        <div class="row"><button class="btn" id="folderCheck">Check folder</button></div>
+        <div class="note" id="folderNote">Leave the folder empty to rotate through everything you've uploaded, or type a
+          folder on the server (e.g. D:\LED\GIFs) that has been approved there in allowed_folders.txt.
+          New files join in on the next round.</div>
+      </div>
+
+      <div id="infoNote" class="note" hidden>Clock, date, weather, calendar, scores and stocks laid out for this
+        panel - set them up with the card below.</div>
+
+      <div id="bskyBox" hidden>
+        <label class="f" for="fBsky">Bluesky account</label>
+        <div class="row" style="flex-wrap:nowrap">
+          <input class="in" id="fBsky" placeholder="weratedogs.com" autocapitalize="off" autocorrect="off">
+          <button class="btn" id="bskyCheck">Check</button>
+        </div>
+        <div class="grid2">
+          <div><label class="f" for="fBskyN">Latest posts</label><input class="in" id="fBskyN" type="number" min="1" max="20"></div>
+          <div><label class="f" for="fBskyS">Seconds per photo</label><input class="in" id="fBskyS" type="number" min="3" max="120"></div>
+        </div>
+        <div class="switch"><span>Only today's posts (when there are any)</span><input type="checkbox" id="fBskyToday"></div>
+        <div class="switch"><span>Captions</span><input type="checkbox" id="fBskyCap"></div>
+        <div class="switch"><span>Play videos</span><input type="checkbox" id="fBskyVid"></div>
+        <div class="note" id="bskyNote">Any public Bluesky account - WeRateDogs is weratedogs.com. Checked for new posts every 5 minutes.</div>
+      </div>
+
+      <div id="ytBox" hidden>
+        <label class="f" for="fYt">YouTube link (video or live stream)</label>
+        <input class="in" id="fYt" type="url" placeholder="https://www.youtube.com/watch?v=…" autocapitalize="off" autocorrect="off">
+        <div class="row" style="margin-top:10px">
+          <button class="btn" id="ytCheck">Check link</button>
+          <button class="btn ghost" id="ytUpdate">Update YouTube support</button>
+        </div>
+        <div class="note" id="ytNote">Videos are downloaded once by the server (small, no sound) and looped; live streams play directly.</div>
+      </div>
+
+      <div id="fileBox">
+        <div id="mediaPick">
+        <div class="media" id="mediaGrid"></div>
+        <div class="row" style="margin-top:10px">
+          <label class="btn" for="upload">⬆ Upload GIF or video</label>
+          <input type="file" id="upload" accept="image/gif,image/*,video/*" hidden>
+        </div>
+        <progress id="upProg" value="0" max="1" hidden></progress>
+        </div>
+        <label class="f" for="fFit">Fit</label>
+        <select class="in" id="fFit">
+          <option value="contain">Contain – whole picture, letterboxed</option>
+          <option value="cover">Cover – fill the panel, crop edges</option>
+          <option value="stretch">Stretch – fill, distort</option>
+        </select>
+      </div>
+
+      <div id="animBox">
+        <div class="chips" id="famChips" style="margin-top:10px"></div>
+        <label class="f" for="fAnim">Animation</label>
+        <select class="in" id="fAnim"></select>
+        <div class="note" id="animAbout"></div>
+        <div class="preview"><img id="animPrev" alt=""></div>
+        <div id="params"></div>
+        <div class="row" style="justify-content:space-between">
+          <button class="btn small ghost" id="resetParams">Reset to defaults</button>
+          <div class="row"><span class="note" style="margin:0">Frame rate</span>
+            <input class="in" id="fFps" type="number" min="5" max="60" step="5" style="width:80px"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sec">
+      <h3>Clock, weather, calendar, stocks &amp; scores</h3>
+      <div class="note" id="infoSummary" style="margin-top:0"></div>
+      <button class="btn" id="infoBtn" style="width:100%;margin-top:10px">Set up…</button>
+      <div class="note">Used by the "Clock &amp; info" content, and for a strip (clock, scores, tickers, new posts)
+        laid over any other content.</div>
+    </div>
+
+    <div class="sec">
+      <h3>Output</h3>
+      <div class="bri" style="margin-top:0"><span>Brightness</span><input type="range" id="fBri" min="1" max="100">
+        <span id="fBriV" style="width:40px;text-align:right"></span></div>
+      <label class="f">When stopped</label>
+      <div class="seg" id="stopSeg">
+        <button data-v="effects">Back to WLED effects</button>
+        <button data-v="off">Turn WLED off</button>
+      </div>
+      <div class="switch"><span>Start streaming when the server starts (if no schedule)</span>
+        <input type="checkbox" id="fLaunch"></div>
+    </div>
+
+    <div class="sec">
+      <h3>Schedule</h3>
+      <div class="switch"><span>Start and stop automatically</span><input type="checkbox" id="fSched"></div>
+      <div class="grid2">
+        <div><label class="f" for="fOn">On at</label><input class="in" id="fOn" type="time"></div>
+        <div><label class="f" for="fOff">Off at</label><input class="in" id="fOff" type="time"></div>
+      </div>
+      <div class="chips" id="days" style="margin-top:10px"></div>
+      <div class="note">Off earlier than On runs overnight. Times use the server's clock.</div>
+    </div>
+
+    <div class="row" style="justify-content:center;margin:20px 0">
+      <button class="btn ghost" id="deleteBtn" style="color:#ff8a8d">Delete receiver</button>
+    </div>
+  </main>
+  <div class="bar">
+    <button class="btn go" id="edStart">▶ Start</button>
+    <button class="btn stop" id="edStop">■ Stop</button>
+    <span class="pill" id="edStatus" style="align-self:center"></span>
+  </div>
+</div>
+
+<div class="sheet" id="infoSheet">
+  <header>
+    <button class="btn small ghost" id="infoClose">✕</button>
+    <h1 style="flex:1;justify-content:center">Clock &amp; info</h1>
+    <button class="btn small accent" id="infoDone">Done</button>
+  </header>
+  <div class="ipv">
+    <div class="seg" id="ipMode"><button data-v="screen">Screen</button><button data-v="strip">Strip over content</button></div>
+    <div class="preview"><img id="ipImg" alt=""></div>
+    <div class="note" id="ipCap" style="margin:0 0 4px"></div>
+  </div>
+  <main style="padding-bottom:30px">
+    <div class="sec"><h3>Show (screen and strip)</h3>
+      <div class="chips" id="ipShow"></div>
+      <div class="switch"><span>24-hour clock</span><input type="checkbox" id="ipH24"></div>
+      <div class="switch"><span>Show seconds</span><input type="checkbox" id="ipSecs"></div>
+      <label class="f">Colours</label>
+      <div class="colors" id="ipColors"></div>
+    </div>
+    <div class="sec"><h3>Weather</h3>
+      <div class="grid2" style="grid-template-columns:2fr 1fr">
+        <div><label class="f" for="ipZip">ZIP code or town</label><input class="in" id="ipZip" autocapitalize="off"></div>
+        <div><label class="f" for="ipCountry">Country</label><input class="in" id="ipCountry" maxlength="2" autocapitalize="characters"></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="seg" id="ipUnits" style="flex:1"><button data-v="F">°F</button><button data-v="C">°C</button></div>
+        <button class="btn" data-check="weather">Check weather</button>
+      </div>
+      <div class="note" id="ipNote-weather">Free weather from Open-Meteo, updated every 10 minutes.</div>
+    </div>
+    <div class="sec"><h3>Stocks</h3>
+      <label class="f" for="ipStocks">Your symbols</label>
+      <input class="in" id="ipStocks" placeholder="AAPL, MSFT, ^GSPC, BTC-USD" autocapitalize="characters" autocorrect="off">
+      <label class="f">Quick lists (US market)</label>
+      <div class="chips" id="ipMovers"></div>
+      <div class="grid2">
+        <div><label class="f" for="ipMoversN">Stocks per list</label><input class="in" id="ipMoversN" type="number" min="1" max="15"></div>
+        <div><label class="f" for="ipSpeed">Scroll speed</label><input id="ipSpeed" type="range" min="5" max="80" style="width:100%;margin-top:12px"></div>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="btn" data-check="stocks">Check prices</button></div>
+      <div class="note" id="ipNote-stocks">Prices from Yahoo, refreshed about every 20 seconds; quick lists every 2 minutes.
+        A price flashes green or red when it changes.</div>
+    </div>
+    <div class="sec"><h3>Calendar</h3>
+      <label class="f" for="ipCals">Calendar links (iCal / ICS), one per line</label>
+      <textarea class="in" id="ipCals" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+      <div class="row" style="margin-top:10px">
+        <div class="seg" id="ipAgenda" style="flex:1"><button data-v="today">Rest of today</button><button data-v="next">Next event</button></div>
+        <button class="btn" data-check="calendars">Check</button>
+      </div>
+      <div class="note" id="ipNote-calendars">Google: Settings → your calendar → Integrate calendar → Secret address in iCal format.
+        Outlook: Settings → Calendar → Shared calendars → Publish a calendar → ICS link. Anyone with a link can read that calendar, so once saved a link
+        is shown here only as "saved:… (site)" - keep that line to keep the calendar, delete it to remove it.</div>
+    </div>
+    <div class="sec"><h3>Sports scores</h3>
+      <div class="chips" id="ipSports"></div>
+      <label class="f" for="ipTeams">Only these teams (optional)</label>
+      <input class="in" id="ipTeams" placeholder="Seahawks, LAL, Arsenal">
+      <div class="switch"><span>Upcoming games</span><input type="checkbox" id="ipUpcoming"></div>
+      <div class="switch"><span>Final scores</span><input type="checkbox" id="ipFinals"></div>
+      <div class="row"><button class="btn" data-check="sports">Check scores</button></div>
+      <div class="note" id="ipNote-sports">Today's games from ESPN, refreshed every 30 seconds while a game is on.
+        Live games first; a score flashes when it changes.</div>
+    </div>
+    <div class="sec"><h3>Strip over other content</h3>
+      <div class="seg" id="ipOverlay"><button data-v="none">Off</button><button data-v="top">Top</button><button data-v="bottom">Bottom</button></div>
+      <div class="note">The strip shows what's ticked under Screen: clock, temperature, next event, scores and stocks.</div>
+      <label class="f" for="ipAlert">New Bluesky posts from</label>
+      <input class="in" id="ipAlert" placeholder="weratedogs.com" autocapitalize="off" autocorrect="off">
+      <div class="note">A post from the last 3 hours scrolls by in the strip. Leave empty for none.</div>
+    </div>
+    <div class="sec" id="ipCubeSec"><h3>Cube faces</h3>
+      <label class="f" for="ipCubeL">Left face</label><select class="in" id="ipCubeL"></select>
+      <label class="f" for="ipCubeR">Right face</label><select class="in" id="ipCubeR"></select>
+      <label class="f" for="ipCubeT">Top face</label><select class="in" id="ipCubeT"></select>
+      <label class="f" for="ipCubeRot">Turn top text</label>
+      <select class="in" id="ipCubeRot"><option value="0">0°</option><option value="1">90°</option><option value="2">180°</option><option value="3">270°</option></select>
+      <div class="note">Text is drawn upright on each panel; the strip wraps around both side faces.</div>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+let state = { receivers: [] }, anims = [], media = [];
+let ed = null;            // receiver being edited (working copy)
+let edId = null;          // its id, or null for a new one
+let family = "All";
+let previewSid = null, previewTimer = null, previewDebounce = null;
+
+// ---------- helpers ----------
+async function api(method, path, body) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const text = await r.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { error: text }; }
+  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+let toastTimer;
+function toast(msg, err) {
+  const t = $("toast"); t.textContent = msg; t.className = "toast show" + (err ? " err" : "");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "toast", err ? 4500 : 2000);
+}
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const visible = () => document.visibilityState === "visible";
+
+// ---------- receiver list ----------
+async function refresh() {
+  try { state = await api("GET", "/api/state"); } catch (e) { $("summary").textContent = "can't reach the server"; return; }
+  $("summary").textContent = state.streaming ? `${state.streaming} streaming` : `${state.receivers.length} receiver${state.receivers.length === 1 ? "" : "s"}`;
+  renderList();
+  if (ed && edId) updateEdStatus();
+}
+function renderList() {
+  const L = $("list");
+  if (!state.receivers.length) {
+    L.innerHTML = `<div class="empty">No receivers yet.<br>Tap <b>＋ Add receiver</b> to set one up.</div>`;
+    return;
+  }
+  // keep existing cards (so preview images don't flash), add/remove as needed
+  const ids = state.receivers.map(r => r.id);
+  [...L.children].forEach(c => { if (!ids.includes(c.dataset.id)) c.remove(); });
+  state.receivers.forEach((r, i) => {
+    let c = L.querySelector(`[data-id="${r.id}"]`);
+    if (!c) {
+      c = document.createElement("div"); c.className = "card"; c.dataset.id = r.id;
+      c.innerHTML = `<div class="thumb"><span class="off">◼</span><img hidden alt=""></div>
+        <div><h2><span class="nm"></span><span class="pill st"></span></h2>
+        <div class="meta"></div>
+        <div class="row"><button class="btn small tog"></button><button class="btn small ghost edit">Edit</button></div>
+        <div class="bri"><span>☀</span><input type="range" min="1" max="100"><span class="bv" style="width:36px"></span></div></div>`;
+      c.querySelector(".edit").onclick = () => openEditor(r.id);
+      c.querySelector(".tog").onclick = () => toggle(r.id);
+      const rng = c.querySelector("input[type=range]");
+      let deb;
+      rng.oninput = () => { c.querySelector(".bv").textContent = rng.value + "%"; clearTimeout(deb);
+        deb = setTimeout(() => api("PUT", `/api/receivers/${r.id}`, { brightness: +rng.value }).catch(e => toast(e.message, 1)), 150); };
+      rng.onpointerdown = () => c.dataset.dragging = "1";
+      rng.onpointerup = () => setTimeout(() => delete c.dataset.dragging, 1500);
+      L.appendChild(c);
+    }
+    if (L.children[i] !== c) L.insertBefore(c, L.children[i]);
+    c.querySelector(".nm").textContent = r.name;
+    const st = c.querySelector(".st"); st.textContent = r.status.text; st.className = "pill st " + r.status.state;
+    c.querySelector(".meta").innerHTML = `${esc(r.host)} · ${r.layout === "triumvirate" ? "cube" : esc(r.size)}${r.device === "moonlight" ? " · MoonLight" : ""} · ${esc(r.content)}` +
+      (r.schedule_enabled ? `<br>⏰ ${esc(r.schedule_text)}` : "");
+    const running = r.status.running ?? (r.status.state === "streaming");
+    const tog = c.querySelector(".tog");
+    tog.textContent = running ? "■ Stop" : "▶ Start"; tog.className = "btn small tog " + (running ? "stop" : "go");
+    c.dataset.running = running ? "1" : "";
+    if (!c.dataset.dragging) {
+      c.querySelector("input[type=range]").value = r.brightness;
+      c.querySelector(".bv").textContent = r.brightness + "%";
+    }
+    if (!running) { c.querySelector("img").hidden = true; c.querySelector(".off").hidden = false; }
+  });
+}
+async function toggle(id) {
+  const r = state.receivers.find(x => x.id === id);
+  const running = r && (r.status.running ?? (r.status.state === "streaming"));
+  try { await api("POST", `/api/receivers/${id}/${running ? "stop" : "start"}`); }
+  catch (e) { toast(e.message, 1); }
+  refresh();
+}
+$("startAll").onclick = async () => {
+  try { const r = await api("POST", "/api/start_all");
+    const errs = Object.entries(r.errors || {}); if (errs.length) toast(errs.map(([n, e]) => `${n}: ${e}`).join("\n"), 1); }
+  catch (e) { toast(e.message, 1); }
+  refresh();
+};
+$("stopAll").onclick = async () => { await api("POST", "/api/stop_all").catch(e => toast(e.message, 1)); refresh(); };
+
+// live thumbnails for streaming receivers (one request in flight per card)
+function pollFrames() {
+  if (visible() && !$("sheet").classList.contains("open")) {
+    document.querySelectorAll(".card").forEach(c => {
+      if (!c.dataset.running || c.dataset.busy) return;
+      c.dataset.busy = "1";
+      const img = c.querySelector("img");
+      const url = `/api/receivers/${c.dataset.id}/frame.png?t=${Date.now()}`;
+      fetch(url).then(r => r.status === 200 ? r.blob() : null).then(b => {
+        if (b) { const u = URL.createObjectURL(b); img.onload = () => URL.revokeObjectURL(u); img.src = u;
+          img.hidden = false; c.querySelector(".off").hidden = true; }
+      }).catch(() => {}).finally(() => delete c.dataset.busy);
+    });
+  }
+  setTimeout(pollFrames, 300);
+}
+
+// ---------- editor ----------
+const DEFAULTS = { name: "", host: "", file: "", size: "128x128", fit: "contain", brightness: 100, stop_action: "effects",
+  schedule_enabled: false, on_time: "18:00", off_time: "23:00", days: [true, true, true, true, true, true, true],
+  stream_on_launch: false, source: "animation", animation: "plasma.py", anim_params: {}, anim_fps: 30,
+  device: "wled", layout: "matrix", tri_panels: [[1, 3], [0, 0], [2, 2]], ml_stream_layer: "Stream", ml_effects_layer: "Layer",
+  info: {}, folder: "", folder_minutes: 5, folder_order: "order", folder_subfolders: false, bsky_handle: "", bsky_count: 5, bsky_seconds: 10, bsky_today: true, bsky_captions: true, bsky_videos: true };
+const FACES = ["Top", "Left", "Right"], ROTS = ["0°", "90°", "180°", "270°"];
+
+async function openEditor(id) {
+  edId = id || null;
+  const r = id ? state.receivers.find(x => x.id === id) : null;
+  ed = JSON.parse(JSON.stringify(r || DEFAULTS));
+  if (!r && state.receivers.length) { const last = state.receivers[state.receivers.length - 1]; ed.size = last.size; }
+  if (!ed.anim_params) ed.anim_params = {};
+  $("edTitle").textContent = r ? r.name : "Add receiver";
+  $("deleteBtn").hidden = !r;
+  $("fYt").value = ed.youtube_url || "";
+  $("ytNote").className = "note"; $("ytNote").textContent = "Videos are downloaded once by the server (small, no sound) and looped; live streams play directly.";
+  $("fName").value = ed.name; $("fHost").value = ed.host; $("fSize").value = ed.size; $("fFit").value = ed.fit;
+  $("fFps").value = ed.anim_fps; $("fBri").value = ed.brightness; $("fBriV").textContent = ed.brightness + "%";
+  $("fLaunch").checked = ed.stream_on_launch; $("fSched").checked = ed.schedule_enabled;
+  $("fOn").value = ed.on_time; $("fOff").value = ed.off_time; $("testNote").textContent = "";
+  setSeg("srcSeg", ed.source); setSeg("stopSeg", ed.stop_action);
+  for (const k in DEFAULTS) if (ed[k] === undefined) ed[k] = JSON.parse(JSON.stringify(DEFAULTS[k]));
+  $("fLayout").value = ed.layout; $("fMlStream").value = ed.ml_stream_layer; $("fMlEffects").value = ed.ml_effects_layer;
+  $("mlNote").textContent = ""; $("mlLayers").innerHTML = "";
+  layoutPicked = !!r; renderTri(); showDevice();
+  $("fFolder").value = ed.folder || ""; $("fFolderMin").value = ed.folder_minutes; setSeg("folderOrder", ed.folder_order);
+  $("fFolderSub").checked = ed.folder_subfolders; $("folderNote").className = "note";
+  $("fBsky").value = ed.bsky_handle; $("fBskyN").value = ed.bsky_count; $("fBskyS").value = ed.bsky_seconds;
+  $("fBskyToday").checked = ed.bsky_today; $("fBskyCap").checked = ed.bsky_captions; $("fBskyVid").checked = ed.bsky_videos;
+  $("bskyNote").className = "note";
+  await loadInfoOptions(); ed.info = Object.assign({}, infoOpts.defaults, ed.info || {}); infoSummary();
+  renderDays();
+  $("sheet").classList.add("open"); $("sheet").scrollTop = 0; document.body.style.overflow = "hidden";
+  if (!anims.length) anims = await api("GET", "/api/animations").catch(() => []);
+  renderFamilies(); renderAnimSelect();
+  await loadMedia();
+  showSource();
+  updateEdStatus();
+}
+function closeEditor() {
+  stopPreview(); ipStop(); $("infoSheet").classList.remove("open"); $("sheet").classList.remove("open"); document.body.style.overflow = ""; ed = null; edId = null; refresh();
+}
+$("closeBtn").onclick = closeEditor;
+
+function setSeg(id, v) { [...$(id).children].forEach(b => b.classList.toggle("on", b.dataset.v === v)); }
+$("srcSeg").onclick = (e) => { if (!e.target.dataset.v) return; ed.source = e.target.dataset.v; setSeg("srcSeg", ed.source); showSource(); };
+$("stopSeg").onclick = (e) => { if (!e.target.dataset.v) return; ed.stop_action = e.target.dataset.v; setSeg("stopSeg", ed.stop_action); };
+function showSource() {
+  const anim = ed.source === "animation", yt = ed.source === "youtube", info = ed.source === "info", bs = ed.source === "bluesky",
+        fo = ed.source === "folder";
+  $("fileBox").hidden = anim || info; $("animBox").hidden = !anim;
+  $("ytBox").hidden = !yt; $("mediaPick").hidden = yt || bs || fo; $("folderBox").hidden = !fo;
+  $("bskyBox").hidden = !bs; $("infoNote").hidden = !info;
+  if (anim) { renderParams(); restartPreview(); } else stopPreview();
+}
+$("ytCheck").onclick = async () => {
+  const n = $("ytNote"), url = $("fYt").value.trim();
+  n.className = "note"; n.textContent = "Looking up the link… (the first time, the server also fetches YouTube support)";
+  try {
+    const r = await api("POST", "/api/youtube/check", { url });
+    if (!r.ok) { n.className = "note bad"; n.textContent = "✗ " + r.error; return; }
+    let len = "video";
+    if (r.live) len = "live stream";
+    else if (r.duration) { const t = Math.round(r.duration), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), sec = String(t % 60).padStart(2, "0");
+      len = h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`; }
+    n.className = "note ok"; n.textContent = `✓ ${r.title} (${len})`;
+  } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
+};
+$("ytUpdate").onclick = async () => {
+  const n = $("ytNote"); n.className = "note"; n.textContent = "Updating YouTube support…";
+  try {
+    const r = await api("POST", "/api/youtube/update", {});
+    if (!r.ok) { n.className = "note bad"; n.textContent = "✗ " + r.error; return; }
+    n.className = "note ok";
+    n.textContent = `✓ Up to date (yt-dlp ${r.version}${r.previous && r.previous !== r.version ? ", was " + r.previous : ""}). Stop and start YouTube streams to use it.`;
+  } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
+};
+function renderDays() {
+  $("days").innerHTML = "";
+  DAYS.forEach((d, i) => {
+    const b = document.createElement("button"); b.className = "chip" + (ed.days[i] ? " on" : ""); b.textContent = d;
+    b.onclick = () => { ed.days[i] = !ed.days[i]; b.classList.toggle("on", ed.days[i]); };
+    $("days").appendChild(b);
+  });
+}
+$("fBri").oninput = () => { ed.brightness = +$("fBri").value; $("fBriV").textContent = ed.brightness + "%"; };
+$("fSize").onchange = () => { if (ed.source === "animation") restartPreview(); };
+
+// device + pixel layout
+let layoutPicked = false;      // the user chose the layout by hand: Test won't change it
+const expectMapping = () => ed.layout === "triumvirate" ? "sender" : "receiver";
+function showDevice() {
+  setSeg("devSeg", ed.device);
+  $("mlBox").hidden = ed.device !== "moonlight";
+  $("sizeBox").hidden = ed.layout === "triumvirate"; $("triBox").hidden = ed.layout !== "triumvirate";
+}
+$("devSeg").onclick = (e) => { if (!e.target.dataset.v) return; ed.device = e.target.dataset.v; showDevice(); };
+$("fLayout").onchange = () => { ed.layout = $("fLayout").value; layoutPicked = true; showDevice(); if (ed.source === "animation") restartPreview(); };
+function renderTri() {
+  const box = $("triRows"); box.innerHTML = "";
+  ed.tri_panels.forEach((p, i) => {
+    const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "8px"; row.style.flexWrap = "nowrap";
+    const opts = (list, v) => list.map((t, j) => `<option value="${j}"${j === v ? " selected" : ""}>${t}</option>`).join("");
+    row.innerHTML = `<span style="min-width:62px;color:var(--dim);font-size:14px">Panel ${i + 1}</span>` +
+      `<select class="in tf" aria-label="Panel ${i + 1} face">${opts(FACES, p[0])}</select>` +
+      `<select class="in tr" aria-label="Panel ${i + 1} rotation">${opts(ROTS, p[1])}</select>`;
+    row.querySelector(".tf").onchange = (e) => { p[0] = +e.target.value; if (ed.source === "animation") restartPreview(300); };
+    row.querySelector(".tr").onchange = (e) => { p[1] = +e.target.value; if (ed.source === "animation") restartPreview(300); };
+    box.appendChild(row);
+  });
+}
+function mlCheck(r) {
+  // which layers there are, and whether the stream layer is ready for this layout
+  const stream = $("fMlStream").value.trim() || "Stream";
+  const names = (r.layers || []).map(l => l.name);
+  $("mlLayers").innerHTML = names.filter(n => n !== stream).map(n => `<option value="${esc(n)}">`).join("");
+  const others = (r.layers || []).filter(l => l.name !== stream);
+  const eff = $("fMlEffects").value.trim();
+  if (!names.includes(eff) && others.length) $("fMlEffects").value = (others.find(l => l.enabled) || others[0]).name;
+  const rec = (r.receive || {})[stream], n = $("mlNote");
+  const list = "Layers: " + (names.join(", ") || "none") + ". ";
+  if (!names.includes(stream)) { n.className = "note bad"; n.textContent = list + `No “${stream}” layer yet - tap Set up on device.`; }
+  else if (!rec) { n.className = "note bad"; n.textContent = list + `“${stream}” has no Network Receive - tap Set up on device.`; }
+  else if (rec.mapped_by !== expectMapping()) { n.className = "note bad";
+    n.textContent = list + `“${stream}” is mapped by ${rec.mapped_by}, but this layout needs ${expectMapping()} - tap Set up on device.`; }
+  else { n.className = "note ok"; n.textContent = list + `“${stream}” is ready (mapped by ${rec.mapped_by}).`; }
+}
+$("mlSetupBtn").onclick = async () => {
+  const host = $("fHost").value.trim(), layer = $("fMlStream").value.trim(), n = $("mlNote");
+  if (!host || !layer) { toast("Enter the IP address and the stream layer name first.", 1); return; }
+  if (!confirm(`Create or fix the “${layer}” layer on ${host}? It gets a Network Receive effect ` +
+               `(mapped by ${expectMapping()}) and stays off until a stream starts.`)) return;
+  n.className = "note"; n.textContent = "Setting up…";
+  try {
+    const r = await api("POST", "/api/moonlight_setup", { host, layer, layout: ed.layout });
+    if (!r.ok) { n.className = "note bad"; n.textContent = "✗ " + r.error; return; }
+    mlCheck(r);
+  } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
+};
+
+$("testBtn").onclick = async () => {
+  const host = $("fHost").value.trim(); const n = $("testNote");
+  n.className = "note"; n.textContent = "Connecting…";
+  try {
+    const r = await api("GET", "/api/wled_info?host=" + encodeURIComponent(host));
+    if (!r.ok) { n.className = "note bad"; n.textContent = "✗ " + r.error; return; }
+    if (r.kind === "moonlight") {
+      ed.device = "moonlight";
+      if (r.cube && !layoutPicked) ed.layout = "triumvirate";
+      else if (ed.layout !== "triumvirate" && r.width) $("fSize").value = `${r.width}x${r.height}`;
+      $("fLayout").value = ed.layout; showDevice();
+      n.className = "note ok"; n.textContent = `✓ ${r.name} (MoonLight, ${r.count} lights)` +
+        (r.cube && ed.layout === "triumvirate" ? " · LED Triumvirate cube" : r.width ? ` · grid ${r.width}x${r.height}` : "");
+      mlCheck(r);
+      if (ed.source === "animation") restartPreview();
+    } else {
+      ed.device = "wled"; showDevice();
+      n.className = "note ok"; n.textContent = `✓ ${r.name} (WLED ${r.version})` + (r.width ? ` · matrix ${r.width}x${r.height}` : "");
+      if (r.width && ed.layout !== "triumvirate") { $("fSize").value = `${r.width}x${r.height}`; if (ed.source === "animation") restartPreview(); }
+    }
+    if (!$("fName").value.trim()) $("fName").value = r.name;
+  } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
+};
+
+// media
+async function loadMedia() {
+  media = await api("GET", "/api/media").catch(() => []);
+  const g = $("mediaGrid"); g.innerHTML = "";
+  if (!media.length) g.innerHTML = `<div class="note">No files yet – upload a GIF or video from this phone.</div>`;
+  const cur = (ed.file || "").split(/[\\/]/).pop();
+  media.forEach(m => {
+    const b = document.createElement("button"); b.className = m.name === cur ? "on" : "";
+    b.innerHTML = `<img loading="lazy" src="/api/media/${encodeURIComponent(m.name)}/thumb.png" alt=""><span>${esc(m.name)}</span>`;
+    b.onclick = () => { ed.file = m.name; [...g.children].forEach(x => x.classList.remove("on")); b.classList.add("on"); };
+    g.appendChild(b);
+  });
+}
+$("upload").onchange = () => {
+  const f = $("upload").files[0]; if (!f) return;
+  const p = $("upProg"); p.hidden = false; p.value = 0;
+  const x = new XMLHttpRequest();
+  x.open("POST", "/api/media?name=" + encodeURIComponent(f.name));
+  x.upload.onprogress = (e) => { if (e.lengthComputable) p.value = e.loaded / e.total; };
+  x.onload = async () => {
+    p.hidden = true; $("upload").value = "";
+    let d = {}; try { d = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status !== 200) { toast(d.error || "Upload failed", 1); return; }
+    ed.file = d.name; await loadMedia(); toast("Uploaded " + d.name);
+  };
+  x.onerror = () => { p.hidden = true; toast("Upload failed", 1); };
+  x.send(f);
+};
+
+// animations
+function renderFamilies() {
+  const fams = ["All", ...new Set(anims.map(a => a.group))];
+  $("famChips").innerHTML = "";
+  fams.forEach(f => {
+    const b = document.createElement("button"); b.className = "chip" + (f === family ? " on" : "");
+    b.textContent = f === "Classic" ? "Classic" : f;
+    b.onclick = () => { family = f; renderFamilies(); renderAnimSelect(); };
+    $("famChips").appendChild(b);
+  });
+}
+function renderAnimSelect() {
+  const s = $("fAnim"); s.innerHTML = "";
+  const list = anims.filter(a => family === "All" || a.group === family || a.name === ed.animation);
+  const groups = {};
+  list.forEach(a => (groups[a.group] = groups[a.group] || []).push(a));
+  Object.entries(groups).forEach(([g, items]) => {
+    const og = document.createElement("optgroup"); og.label = g;
+    items.forEach(a => { const o = document.createElement("option"); o.value = a.name;
+      o.textContent = a.title.replace(/ \((AnimARTrix|Aurora)\)$/, ""); og.appendChild(o); });
+    s.appendChild(og);
+  });
+  if (!anims.find(a => a.name === ed.animation) && anims.length) ed.animation = anims[0].name;
+  s.value = ed.animation;
+}
+$("fAnim").onchange = () => { ed.animation = $("fAnim").value; renderParams(); restartPreview(); };
+const animOf = () => anims.find(a => a.name === ed.animation);
+function curParams() { return (ed.anim_params[ed.animation] = ed.anim_params[ed.animation] || {}); }
+function renderParams() {
+  const a = animOf(); const box = $("params"); box.innerHTML = "";
+  $("animAbout").textContent = a ? a.about : "";
+  if (!a) return;
+  if (!a.params.length) { box.innerHTML = `<div class="note">This animation has no settings.</div>`; return; }
+  const vals = curParams();
+  a.params.forEach(p => {
+    const row = document.createElement("div"); row.className = "param";
+    const v = vals[p.key] ?? p.default;
+    let ctl = "";
+    if (p.kind === "slider") {
+      const step = p.step === 1 ? 1 : (p.hi - p.lo) / 200;
+      ctl = `<input type="range" min="${p.lo}" max="${p.hi}" step="${step}" value="${v}">`;
+    } else if (p.kind === "color") ctl = `<input type="color" value="${esc(v)}">`;
+    else if (p.kind === "dropdown") ctl = `<select class="in">${p.choices.map(c => `<option${c === v ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+    else if (p.kind === "checkbox") ctl = `<input type="checkbox" style="width:28px;height:28px"${v ? " checked" : ""}>`;
+    else ctl = `<input class="in" type="${p.secret ? "password" : "text"}" value="${esc(v)}">`;
+    const fmt = (x) => p.kind !== "slider" ? "" : (p.step === 1 ? Math.round(x) : (+x).toFixed(2));
+    row.innerHTML = `<span>${esc(p.label)}</span>${ctl}<span class="v">${fmt(v)}</span>`;
+    const el = row.querySelector("input,select");
+    el.addEventListener(p.kind === "text" ? "input" : (p.kind === "slider" ? "input" : "change"), () => {
+      let x = p.kind === "checkbox" ? el.checked : el.value;
+      if (p.kind === "slider") { x = p.step === 1 ? Math.round(+x) : +x; row.querySelector(".v").textContent = fmt(x); }
+      curParams()[p.key] = x; restartPreview(250);
+    });
+    box.appendChild(row);
+  });
+}
+$("resetParams").onclick = () => { ed.anim_params[ed.animation] = {}; renderParams(); restartPreview(); };
+
+// live animation preview (a short-lived renderer on the server)
+function stopPreview() {
+  clearTimeout(previewTimer); clearTimeout(previewDebounce);
+  if (previewSid) { api("DELETE", "/api/preview/" + previewSid).catch(() => {}); previewSid = null; }
+}
+function restartPreview(delay) {
+  clearTimeout(previewDebounce);
+  previewDebounce = setTimeout(async () => {
+    stopPreview();
+    try {
+      const r = await api("POST", "/api/preview", { animation: ed.animation, params: curParams(), size: $("fSize").value || "128x128",
+                                                    layout: ed.layout, tri_panels: ed.tri_panels });
+      previewSid = r.id; tickPreview(r.id);
+    } catch (e) { $("animAbout").textContent = "Preview: " + e.message; }
+  }, delay || 0);
+}
+function tickPreview(sid) {
+  if (sid !== previewSid) return;
+  if (!visible()) { previewTimer = setTimeout(() => tickPreview(sid), 500); return; }
+  fetch(`/api/preview/${sid}.png`).then(r => r.status === 200 ? r.blob() : null).then(b => {
+    if (b && sid === previewSid) { const u = URL.createObjectURL(b); const img = $("animPrev");
+      img.onload = () => URL.revokeObjectURL(u); img.src = u; }
+  }).catch(() => {}).finally(() => { if (sid === previewSid) previewTimer = setTimeout(() => tickPreview(sid), 90); });
+}
+
+// folder playlist
+$("folderOrder").onclick = (e) => { if (!e.target.dataset.v) return; ed.folder_order = e.target.dataset.v; setSeg("folderOrder", ed.folder_order); };
+$("folderCheck").onclick = async () => {
+  const n = $("folderNote"); n.className = "note"; n.textContent = "Looking…";
+  try {
+    const r = await api("POST", "/api/folder/check", { folder: $("fFolder").value, subfolders: $("fFolderSub").checked });
+    if (r.error) { n.className = "note bad"; n.textContent = "✗ " + r.error; return; }
+    if (!r.count) { n.className = "note bad"; n.textContent = `No GIFs, videos or pictures in ${r.folder}` +
+      ($("fFolderSub").checked ? "." : " (try Include subfolders)."); return; }
+    n.className = "note ok"; n.textContent = `✓ ${r.count} file${r.count > 1 ? "s" : ""} to rotate (${r.gifs} GIF${r.gifs === 1 ? "" : "s"}) - ` +
+      r.first.join(", ") + (r.count > r.first.length ? ", …" : "");
+  } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
+};
+
+// Bluesky
+$("bskyCheck").onclick = async () => {
+  const n = $("bskyNote"); n.className = "note"; n.textContent = "Looking up the account…";
+  try {
+    const r = await api("POST", "/api/bluesky/check", { handle: $("fBsky").value });
+    if (!r.ok) { n.className = "note bad"; n.textContent = "✗ " + r.error; return; }
+    $("fBsky").value = r.handle;
+    n.className = "note ok"; n.textContent = `✓ ${r.name}: ${r.posts} recent posts with photos or videos, ${r.today} today.` +
+      (r.latest ? ` Latest: ${r.latest}` : "");
+  } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
+};
+
+// clock / weather / calendar / stocks / scores settings (edits ed.info)
+let infoOpts = null, inf = null, ipSid = null, ipTimer = null, ipDebounce = null, ipMode = "screen";
+async function loadInfoOptions() { if (!infoOpts) infoOpts = await api("GET", "/api/info/options"); }
+function infoSummary() {
+  const i = ed.info, bits = [];
+  if (i.overlay && i.overlay !== "none") bits.push(`strip at the ${i.overlay}`);
+  if (i.zip) bits.push(`weather for ${i.zip}`);
+  const cals = (i.calendars || "").split(/\s+/).filter(Boolean).length; if (cals) bits.push(`${cals} calendar${cals > 1 ? "s" : ""}`);
+  const sp = (i.sports || "").split(",").filter(Boolean).length; if (sp) bits.push(`${sp} sport${sp > 1 ? "s" : ""}`);
+  const st = (i.stocks || "").split(/[\s,;]+/).filter(Boolean).length; if (st) bits.push(`${st} stock${st > 1 ? "s" : ""}`);
+  if (i.movers) bits.push("quick lists");
+  $("infoSummary").textContent = bits.length ? bits.join(" · ") : "Not set up yet";
+}
+function chipSet(id, items, on, onChange) {
+  const box = $(id); box.innerHTML = "";
+  items.forEach(([key, label]) => {
+    const b = document.createElement("button"); b.className = "chip" + (on(key) ? " on" : ""); b.textContent = label;
+    b.onclick = () => { onChange(key, !b.classList.contains("on")); b.classList.toggle("on"); ipChanged(); };
+    box.appendChild(b);
+  });
+}
+const segVal = (id, v) => setSeg(id, v);
+function openInfo() {
+  inf = JSON.parse(JSON.stringify(ed.info));
+  const o = infoOpts, cube = $("fLayout").value === "triumvirate";
+  chipSet("ipShow", [["show_clock", "Clock"], ["show_date", "Date"], ["show_weather", "Weather"], ["show_agenda", "Calendar"],
+                     ["show_sports", "Scores"], ["show_stocks", "Stocks"]], k => inf[k], (k, v) => inf[k] = v);
+  $("ipH24").checked = inf.hour24; $("ipSecs").checked = inf.seconds;
+  $("ipColors").innerHTML = [["clock_color", "Clock"], ["date_color", "Date"], ["weather_color", "Weather"], ["agenda_color", "Calendar"]]
+    .map(([k, t]) => `<label>${t}<input type="color" data-k="${k}" value="${inf[k]}"></label>`).join("");
+  $("ipColors").querySelectorAll("input").forEach(el => el.oninput = () => { inf[el.dataset.k] = el.value; ipChanged(); });
+  $("ipZip").value = inf.zip; $("ipCountry").value = inf.country; segVal("ipUnits", inf.units);
+  $("ipStocks").value = inf.stocks; $("ipMoversN").value = inf.movers_count; $("ipSpeed").value = inf.speed;
+  const mv = new Set((inf.movers || "").split(",").filter(Boolean));
+  chipSet("ipMovers", o.movers.map(m => [m.key, m.name]), k => mv.has(k), (k, v) => { v ? mv.add(k) : mv.delete(k); inf.movers = [...mv].join(","); });
+  $("ipCals").value = inf.calendars; segVal("ipAgenda", inf.agenda_mode);
+  const sp = new Set((inf.sports || "").split(",").filter(Boolean));
+  chipSet("ipSports", o.sports.map(x => [x.key, x.name]), k => sp.has(k), (k, v) => { v ? sp.add(k) : sp.delete(k); inf.sports = o.sports.map(x => x.key).filter(x => sp.has(x)).join(","); });
+  $("ipTeams").value = inf.sports_teams; $("ipUpcoming").checked = inf.sports_upcoming; $("ipFinals").checked = inf.sports_finals;
+  segVal("ipOverlay", inf.overlay);
+  $("ipAlert").value = inf.bsky_alert;
+  $("ipCubeSec").hidden = !cube;
+  const opts = (skipWide) => Object.entries(o.cube).filter(([k]) => !(skipWide && k === "wide")).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
+  $("ipCubeL").innerHTML = opts(false); $("ipCubeR").innerHTML = opts(true); $("ipCubeT").innerHTML = opts(true);
+  $("ipCubeL").value = inf.cube_left; $("ipCubeR").value = inf.cube_right; $("ipCubeT").value = inf.cube_top; $("ipCubeRot").value = inf.cube_top_rot;
+  $("ipCubeR").disabled = inf.cube_left === "wide";
+  document.querySelectorAll("[id^=ipNote-]").forEach(n => n.className = "note");
+  ipMode = ed.source === "info" || inf.overlay === "none" ? "screen" : "strip"; segVal("ipMode", ipMode);
+  $("ipCap").textContent = cube ? "Cube faces, unfolded: left | right | top" : `Preview at ${$("fSize").value || "128x128"}`;
+  $("infoSheet").classList.add("open"); $("infoSheet").scrollTop = 0;
+  ipPreview();
+}
+function readInfo() {
+  inf.hour24 = $("ipH24").checked; inf.seconds = $("ipSecs").checked;
+  inf.zip = $("ipZip").value.trim(); inf.country = ($("ipCountry").value.trim() || "US").toUpperCase();
+  inf.stocks = $("ipStocks").value; inf.movers_count = Math.max(1, Math.min(15, +$("ipMoversN").value || 5));
+  inf.speed = +$("ipSpeed").value || 20; inf.calendars = $("ipCals").value;
+  inf.sports_teams = $("ipTeams").value; inf.sports_upcoming = $("ipUpcoming").checked; inf.sports_finals = $("ipFinals").checked;
+  inf.bsky_alert = $("ipAlert").value.trim().replace(/^@/, "");
+  inf.cube_left = $("ipCubeL").value; inf.cube_right = $("ipCubeR").value; inf.cube_top = $("ipCubeT").value;
+  inf.cube_top_rot = +$("ipCubeRot").value; $("ipCubeR").disabled = inf.cube_left === "wide";
+  return inf;
+}
+function ipChanged() { clearTimeout(ipDebounce); ipDebounce = setTimeout(ipPreview, 400); }
+document.querySelectorAll("#infoSheet input, #infoSheet textarea, #infoSheet select").forEach(el => {
+  el.addEventListener(el.type === "checkbox" || el.tagName === "SELECT" ? "change" : "input", ipChanged);
+});
+for (const [id, key] of [["ipUnits", "units"], ["ipAgenda", "agenda_mode"], ["ipOverlay", "overlay"]])
+  $(id).onclick = (e) => { if (!e.target.dataset.v) return; inf[key] = e.target.dataset.v; segVal(id, inf[key]); ipChanged(); };
+$("ipMode").onclick = (e) => { if (!e.target.dataset.v) return; ipMode = e.target.dataset.v; segVal("ipMode", ipMode); ipPreview(); };
+function ipStop() {
+  clearTimeout(ipTimer); clearTimeout(ipDebounce);
+  if (ipSid) { api("DELETE", "/api/preview/" + ipSid).catch(() => {}); ipSid = null; }
+}
+async function ipPreview() {
+  ipStop();
+  try {
+    const r = await api("POST", "/api/info/preview", { info: readInfo(), size: $("fSize").value || "128x128",
+                                                       layout: $("fLayout").value, mode: ipMode });
+    ipSid = r.id; ipTick(r.id);
+  } catch (e) { $("ipCap").textContent = "Preview: " + e.message; }
+}
+function ipTick(sid) {
+  if (sid !== ipSid) return;
+  fetch(`/api/preview/${sid}.png`).then(r => r.status === 200 ? r.blob() : null).then(b => {
+    if (b && sid === ipSid) { const u = URL.createObjectURL(b); const img = $("ipImg"); img.onload = () => URL.revokeObjectURL(u); img.src = u; }
+  }).catch(() => {}).finally(() => { if (sid === ipSid) ipTimer = setTimeout(() => ipTick(sid), 120); });
+}
+document.querySelectorAll("[data-check]").forEach(b => b.onclick = async () => {
+  const what = b.dataset.check, n = $("ipNote-" + what);
+  n.className = "note"; n.textContent = "Checking…";
+  try {
+    const r = await api("POST", "/api/info/check", { what, info: readInfo() });
+    n.className = "note " + (r.ok ? "ok" : "bad"); n.textContent = r.text; n.style.whiteSpace = "pre-line";
+    ipChanged();
+  } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
+});
+$("infoBtn").onclick = openInfo;
+$("infoDone").onclick = () => { ed.info = readInfo(); ipStop(); $("infoSheet").classList.remove("open"); infoSummary(); };
+$("infoClose").onclick = () => { ipStop(); $("infoSheet").classList.remove("open"); };
+
+// save / start / stop / delete
+function collect() {
+  ed.name = $("fName").value.trim(); ed.host = $("fHost").value.trim(); ed.size = $("fSize").value.trim() || "128x128";
+  ed.fit = $("fFit").value; ed.anim_fps = Math.max(5, Math.min(60, +$("fFps").value || 30));
+  ed.stream_on_launch = $("fLaunch").checked; ed.schedule_enabled = $("fSched").checked;
+  ed.on_time = $("fOn").value || "18:00"; ed.off_time = $("fOff").value || "23:00";
+  ed.layout = $("fLayout").value;
+  ed.ml_stream_layer = $("fMlStream").value.trim(); ed.ml_effects_layer = $("fMlEffects").value.trim();
+  if (!ed.host) throw new Error("Enter the receiver's IP address.");
+  if (ed.layout === "triumvirate" && new Set(ed.tri_panels.map(p => p[0])).size !== 3)
+    throw new Error("Each cube panel needs a different face (top, left, right).");
+  if (ed.device === "moonlight" && !ed.ml_stream_layer) throw new Error("Enter the MoonLight stream layer name (e.g. Stream).");
+  if (ed.device === "moonlight" && ed.ml_effects_layer === ed.ml_stream_layer)
+    throw new Error("The effects layer must be a different layer from the stream layer.");
+  ed.youtube_url = $("fYt").value.trim();
+  ed.folder = $("fFolder").value.trim().replace(/^"|"$/g, ""); ed.folder_subfolders = $("fFolderSub").checked;
+  ed.folder_minutes = +$("fFolderMin").value || 5;
+  if (ed.source === "folder" && !(ed.folder_minutes >= 0.1 && ed.folder_minutes <= 1440))
+    throw new Error("Change every: enter minutes between 0.1 and 1440.");
+  ed.bsky_handle = $("fBsky").value.trim().replace(/^@/, ""); ed.bsky_count = Math.max(1, Math.min(20, +$("fBskyN").value || 5));
+  ed.bsky_seconds = Math.max(3, Math.min(120, +$("fBskyS").value || 10));
+  ed.bsky_today = $("fBskyToday").checked; ed.bsky_captions = $("fBskyCap").checked; ed.bsky_videos = $("fBskyVid").checked;
+  if (ed.source === "bluesky" && !ed.bsky_handle) throw new Error("Enter a Bluesky handle, e.g. weratedogs.com");
+  if (ed.source === "file" && !ed.file) throw new Error("Pick or upload a GIF or video.");
+  if (ed.source === "youtube" && !/^https?:\/\//.test(ed.youtube_url)) throw new Error("Paste a YouTube link (starting with https://).");
+  if (ed.schedule_enabled && !ed.days.some(Boolean)) throw new Error("Tick at least one day for the schedule.");
+  const out = JSON.parse(JSON.stringify(ed));
+  ["id", "status", "content", "schedule_text", "file_name"].forEach(k => delete out[k]);
+  return out;
+}
+async function save() {
+  const data = collect();
+  const r = edId ? await api("PUT", `/api/receivers/${edId}`, data) : await api("POST", "/api/receivers", data);
+  edId = r.id; $("edTitle").textContent = r.name; $("deleteBtn").hidden = false;
+  await refresh();
+  return r;
+}
+$("saveBtn").onclick = async () => { try { await save(); toast("Saved"); closeEditor(); } catch (e) { toast(e.message, 1); } };
+$("edStart").onclick = async () => {
+  try { await save(); const r = await api("POST", `/api/receivers/${edId}/start`).catch(e => ({ error: e.message }));
+    if (r.error) toast(r.error, 1); else toast(isRunning() ? "Applied" : "Started"); }
+  catch (e) { toast(e.message, 1); }
+  refresh();
+};
+$("edStop").onclick = async () => { if (edId) await api("POST", `/api/receivers/${edId}/stop`).catch(e => toast(e.message, 1)); refresh(); };
+$("deleteBtn").onclick = async () => {
+  if (!edId || !confirm("Delete this receiver?")) return;
+  try { await api("DELETE", `/api/receivers/${edId}`); closeEditor(); } catch (e) { toast(e.message, 1); }
+};
+function isRunning() {
+  const r = edId && state.receivers.find(x => x.id === edId);
+  return !!(r && (r.status.running ?? (r.status.state === "streaming")));
+}
+function updateEdStatus() {
+  const r = edId && state.receivers.find(x => x.id === edId);
+  const run = isRunning();
+  $("edStart").textContent = run ? "↻ Apply" : "▶ Start";
+  $("edStop").disabled = !run;
+  const s = $("edStatus");
+  s.textContent = r ? r.status.text : "Not saved yet"; s.className = "pill " + (r ? r.status.state : "");
+}
+
+$("addBtn").onclick = () => openEditor(null);
+document.addEventListener("visibilitychange", () => { if (visible()) refresh(); });
+refresh(); setInterval(() => { if (visible()) refresh(); }, 2000); pollFrames();
+</script>
+</body>
+</html>
