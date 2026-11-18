@@ -47,9 +47,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np                                          # noqa: E402
 import wled_core as core                                    # noqa: E402,F401
 from wled_core import (                                     # noqa: E402
-    _team_match, _yt_error, animation_info, animation_list, APP_NAME, BLUESKY, CALENDARS,
-    canvas_size, clean_handle, device_release, device_turn_on, stream_targets, content_label, CUBE_CHOICES, cube_face_index, CubeInfoRenderer,
-    CubeOverlayStrip, DAYS, fetch_bluesky, fetch_calendar, fetch_scores, fetch_screener,
+    _team_match, _yt_error, animation_info, animation_list, APP_NAME, CALENDARS,
+    canvas_size, device_release, device_turn_on, stream_targets, content_label, CUBE_CHOICES, cube_face_index, CubeInfoRenderer,
+    CubeOverlayStrip, DAYS, fetch_calendar, fetch_scores, fetch_screener,
     fetch_weather, fmt_price, folder_files, get_mapper, IMAGE_EXTS, in_schedule, INFO_DEFAULTS,
     InfoRenderer, load_settings, ml_layers, ml_layout_size, ml_module, ml_receive_modes,
     ml_setup_stream_layer, ml_switch_to_effects, ml_switch_to_stream, MOVER_LISTS, normalize_info,
@@ -256,8 +256,6 @@ class ReceiverDialog(tk.Toplevel):
         row2.pack(anchor="w", pady=(4, 0))
         ttk.Radiobutton(row2, text="Clock / weather / stocks", value="info", variable=self.source_var,
                         command=self.on_source_change).pack(side="left")
-        ttk.Radiobutton(row2, text="Bluesky feed", value="bluesky", variable=self.source_var,
-                        command=self.on_source_change).pack(side="left", padx=(12, 0))
         ttk.Radiobutton(row2, text="Folder (rotate)", value="folder", variable=self.source_var,
                         command=self.on_source_change).pack(side="left", padx=(12, 0))
         self.info_settings = normalize_info(r.get("info"))
@@ -317,40 +315,6 @@ class ReceiverDialog(tk.Toplevel):
         self.folder_info.grid(row=3, column=0, columnspan=3, sticky="w", padx=8, pady=(0, 4))
         self.folder_var.trace_add("write", lambda *a: self.after_idle(self.count_folder))
         self.count_folder()
-
-        self.bsky_frame = ttk.Frame(med)
-        self.bsky_frame.grid(row=1, column=0, columnspan=3, sticky="w")
-        bf = self.bsky_frame
-        ttk.Label(bf, text="Bluesky account:").grid(row=0, column=0, sticky="w", **pad)
-        self.bsky_var = tk.StringVar(value=r.get("bsky_handle", ""))
-        ttk.Entry(bf, textvariable=self.bsky_var, width=24).grid(row=0, column=1, sticky="w", **pad)
-        ttk.Button(bf, text="Check", command=self.check_bluesky).grid(row=0, column=2, **pad)
-        row = ttk.Frame(bf)
-        row.grid(row=1, column=0, columnspan=3, sticky="w", **pad)
-        ttk.Label(row, text="Show the latest").pack(side="left")
-        self.bsky_count_var = tk.IntVar(value=r.get("bsky_count", 5))
-        ttk.Spinbox(row, from_=1, to=20, width=3, textvariable=self.bsky_count_var).pack(side="left", padx=4)
-        ttk.Label(row, text="posts,").pack(side="left")
-        self.bsky_secs_var = tk.IntVar(value=r.get("bsky_seconds", 10))
-        ttk.Spinbox(row, from_=3, to=120, width=4, textvariable=self.bsky_secs_var).pack(side="left", padx=4)
-        ttk.Label(row, text="seconds per photo").pack(side="left")
-        row = ttk.Frame(bf)
-        row.grid(row=2, column=0, columnspan=3, sticky="w", **pad)
-        self.bsky_today_var = tk.BooleanVar(value=r.get("bsky_today", True))
-        self.bsky_cap_var = tk.BooleanVar(value=r.get("bsky_captions", True))
-        self.bsky_vid_var = tk.BooleanVar(value=r.get("bsky_videos", True))
-        ttk.Checkbutton(row, text="Only today's (when there are any)", variable=self.bsky_today_var).pack(side="left")
-        ttk.Checkbutton(row, text="Captions", variable=self.bsky_cap_var).pack(side="left", padx=(10, 0))
-        ttk.Checkbutton(row, text="Play videos", variable=self.bsky_vid_var).pack(side="left", padx=(10, 0))
-        row = ttk.Frame(bf)
-        row.grid(row=3, column=0, columnspan=3, sticky="w", **pad)
-        ttk.Label(row, text="Fit:").pack(side="left")
-        ttk.Combobox(row, textvariable=self.fit_var, values=["contain", "cover", "stretch"],
-                     state="readonly", width=10).pack(side="left", padx=4)
-        self.bsky_info = ttk.Label(bf, foreground="gray", wraplength=380, justify="left",
-                                   text="Any public Bluesky account - e.g. weratedogs.com. New posts are "
-                                        "checked every 5 minutes; no Bluesky account needed.")
-        self.bsky_info.grid(row=4, column=0, columnspan=3, sticky="w", padx=8, pady=(0, 4))
 
         self.anim_frame = ttk.Frame(med)
         self.anim_frame.grid(row=2, column=0, columnspan=3, sticky="w")
@@ -515,28 +479,6 @@ class ReceiverDialog(tk.Toplevel):
             self.info_settings = dlg.result
             self.update_info_summary()
 
-    # ---------- Bluesky ----------
-    def check_bluesky(self):
-        handle = clean_handle(self.bsky_var.get())
-        if not handle:
-            self.bsky_info.config(text="Enter a Bluesky handle, e.g. weratedogs.com", foreground="red")
-            return
-        self.bsky_var.set(handle)
-
-        def done(res):
-            import datetime
-            name, posts = res
-            today = datetime.datetime.now().astimezone().date()
-            n_today = sum(1 for p in posts if p["created"] and p["created"].date() == today)
-            latest = posts[0]["text"][:90] if posts else ""
-            self.bsky_info.config(foreground="green", text=(
-                f"✓ {name}: {len(posts)} recent posts with photos or videos, {n_today} today."
-                + (f"\nLatest: {latest}" if latest else "")))
-            with BLUESKY.lock:                                 # use it straight away
-                BLUESKY.data[handle] = (time.time(), name, posts)
-        self._yt_background("Looking up the account…", lambda: fetch_bluesky(handle), done,
-                            label=self.bsky_info)
-
     # ---------- YouTube ----------
     def _yt_background(self, label_text, work, done, label=None):
         label = label or self.yt_info
@@ -593,17 +535,13 @@ class ReceiverDialog(tk.Toplevel):
             self.yt_frame.grid()
         else:
             self.yt_frame.grid_remove()
-        if self.source_var.get() == "bluesky":
-            self.bsky_frame.grid()
-        else:
-            self.bsky_frame.grid_remove()
         if self.source_var.get() == "folder":
             self.folder_frame.grid()
         else:
             self.folder_frame.grid_remove()
         if hasattr(self, "info_summary"):
             self.update_info_summary()
-        if self.source_var.get() in ("info", "bluesky", "folder"):
+        if self.source_var.get() in ("info", "folder"):
             self.file_frame.grid_remove()
             self.anim_frame.grid_remove()
             self.anim_panel.grid_remove()
@@ -1101,13 +1039,6 @@ class ReceiverDialog(tk.Toplevel):
             if not 0.1 <= folder_min <= 1440:
                 messagebox.showerror(APP_NAME, "Change every: enter minutes between 0.1 and 1440.", parent=self)
                 return None
-        if source == "bluesky" and not clean_handle(self.bsky_var.get()):
-            messagebox.showerror(APP_NAME, "Enter a Bluesky handle, e.g. weratedogs.com", parent=self)
-            return None
-        try:
-            bsky_count, bsky_secs = int(self.bsky_count_var.get()), int(self.bsky_secs_var.get())
-        except (tk.TclError, ValueError):
-            bsky_count, bsky_secs = 5, 10
         if source == "youtube" and not re.match(r"https?://", yt_url):
             messagebox.showerror(APP_NAME, "Paste a YouTube link (starting with https://).", parent=self)
             return None
@@ -1123,10 +1054,6 @@ class ReceiverDialog(tk.Toplevel):
             "info": dict(self.info_settings),
             "folder": folder, "folder_minutes": folder_min or 5.0,
             "folder_order": self.folder_order_var.get(), "folder_subfolders": self.folder_sub_var.get(),
-            "bsky_handle": clean_handle(self.bsky_var.get()),
-            "bsky_count": bsky_count, "bsky_seconds": bsky_secs,
-            "bsky_today": self.bsky_today_var.get(), "bsky_captions": self.bsky_cap_var.get(),
-            "bsky_videos": self.bsky_vid_var.get(),
             "size": f"{size[0]}x{size[1]}",
             "fit": self.fit_var.get(),
             "brightness": int(self.bri_var.get()),
@@ -1439,14 +1366,6 @@ class InfoDialog(tk.Toplevel):
         ttk.Label(ov, text="The strip shows what's ticked on the Screen tab: clock, temperature, next "
                            "calendar event, scores and stocks.", foreground="gray", wraplength=380,
                   justify="left").grid(row=7, column=0, sticky="w", padx=8)
-        row = ttk.Frame(ov)
-        row.grid(row=8, column=0, sticky="w", **pad)
-        ttk.Label(row, text="New Bluesky posts from:").pack(side="left")
-        self.alert_var = tk.StringVar(value=i["bsky_alert"])
-        ttk.Entry(row, textvariable=self.alert_var, width=22).pack(side="left", padx=6)
-        ttk.Label(ov, text="e.g. weratedogs.com - a post from the last 3 hours scrolls by in the strip. "
-                           "Leave empty for none.", foreground="gray", wraplength=380,
-                  justify="left").grid(row=9, column=0, sticky="w", padx=8)
 
         self.cube_vars = {}
         if cube:
@@ -1506,7 +1425,7 @@ class InfoDialog(tk.Toplevel):
         if self.cube_vars:
             d["cube_top_rot"] = int(self.rot_var.get().rstrip("°") or 0) // 90
         d.update(calendars=self.cal_text.get("1.0", "end"), agenda_mode=self.agenda_var.get(),
-                 bsky_alert=self.alert_var.get(), sports_teams=self.teams_var.get(),
+                 sports_teams=self.teams_var.get(),
                  movers=",".join(k for k, v in self.mover_vars.items() if v.get()),
                  movers_count=self._int(self.movers_n_var, 5),
                  sports=",".join(k for k, v in self.sport_vars.items() if v.get()))
@@ -1701,8 +1620,8 @@ class InfoDialog(tk.Toplevel):
 # --------------------------------------------------------------------------- #
 class App:
     PREVIEW_PX = 256
-    RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info", "bsky_handle", "bsky_count", "bsky_seconds", "bsky_today",
-                    "bsky_captions", "bsky_videos", "size", "fit", "source", "animation", "anim_params", "anim_fps",
+    RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info",
+                    "size", "fit", "source", "animation", "anim_params", "anim_fps",
                     "device", "layout", "tri_panels", "tri_pitch", "tri_row", "ml_stream_layer", "ml_effects_layer")
 
     def __init__(self, root, instance_sock=None, start_minimized=False):

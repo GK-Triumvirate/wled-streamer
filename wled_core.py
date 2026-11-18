@@ -59,8 +59,6 @@ RECEIVER_DEFAULTS = {
     "folder": "",                 # folder playlist content (server: empty = uploaded media)
     "folder_minutes": 5.0, "folder_order": "order", "folder_subfolders": False,
     "info": {},                   # clock / weather / stocks settings (see INFO_DEFAULTS)
-    "bsky_handle": "",            # Bluesky feed content (any public account)
-    "bsky_count": 5, "bsky_seconds": 10, "bsky_today": True, "bsky_captions": True, "bsky_videos": True,
     "animation": "plasma.py",
     "anim_params": {},            # {animation file name: {setting: value}}
     "anim_fps": 30,
@@ -699,7 +697,6 @@ INFO_DEFAULTS = {
     "clock_color": "#ffffff", "date_color": "#7fb2ff", "weather_color": "#ffd25e",
     "overlay": "none",                 # put a strip on top of other content: none / top / bottom
     "ov_clock": True, "ov_weather": True, "ov_stocks": True, "ov_agenda": True, "ov_sports": True,
-    "bsky_alert": "",                  # Bluesky handle: new posts (last 3 hours) appear in the strip
     # LED Triumvirate cube: what each face shows (text is drawn upright on each panel)
     "cube_left": "wide",               # "wide" = one 128x64 screen around both side faces
     "cube_right": "weather",
@@ -733,7 +730,6 @@ def normalize_info(d):
     except (TypeError, ValueError):
         out["speed"] = INFO_DEFAULTS["speed"]
     out["calendars"] = "\n".join(parse_cal_urls(out["calendars"]))
-    out["bsky_alert"] = clean_handle(out["bsky_alert"])
     out["sports"] = ",".join(k for k in re.split(r"[\s,]+", str(out["sports"]).lower()) if k in SPORTS)
     out["sports_teams"] = ", ".join(t.strip() for t in re.split(r"[,;]+", str(out["sports_teams"])) if t.strip())[:200]
     if out["agenda_mode"] not in ("today", "next"):
@@ -1379,140 +1375,6 @@ def score_pieces(info, hour24=False):
     return pieces
 
 
-# ---------- Bluesky feeds (public, no account needed) ----------
-BSKY_API = "https://public.api.bsky.app"
-BSKY_CACHE = os.path.join(SETTINGS_DIR, "bluesky")
-BSKY_CACHE_KEEP = 80
-
-
-def clean_handle(text):
-    h = str(text or "").strip()
-    h = re.sub(r"^https?://(www\.)?bsky\.app/profile/", "", h, flags=re.I).split("/")[0]
-    return h.lstrip("@").strip().lower()
-
-
-def fetch_bluesky(handle, limit=30):
-    """(display name, posts newest first) - only the account's own posts that have a photo or video."""
-    import datetime
-    q = urllib.parse.urlencode({"actor": handle, "limit": limit, "filter": "posts_no_replies"})
-    try:
-        d = _get_json(f"{BSKY_API}/xrpc/app.bsky.feed.getAuthorFeed?{q}", timeout=15)
-    except urllib.error.HTTPError as err:
-        if err.code == 400:
-            raise ValueError(f"Bluesky doesn't know “{handle}” - check the handle")
-        raise
-    name, posts = handle, []
-    for item in d.get("feed") or []:
-        post = item.get("post") or {}
-        rec = post.get("record") or {}
-        author = post.get("author") or {}
-        if item.get("reason") or rec.get("reply") or author.get("handle", "").lower() not in (handle, ""):
-            continue                                   # reposts, replies, other people's posts
-        name = author.get("displayName") or name
-        emb = post.get("embed") or {}
-        if emb.get("$type", "").startswith("app.bsky.embed.recordWithMedia"):
-            emb = emb.get("media") or {}
-        images, video = [], None
-        if emb.get("$type", "").startswith("app.bsky.embed.images"):
-            images = [i.get("thumb") or i.get("fullsize") for i in emb.get("images") or [] if i.get("thumb") or i.get("fullsize")]
-        elif emb.get("$type", "").startswith("app.bsky.embed.video"):
-            video = {"thumb": emb.get("thumbnail"), "playlist": emb.get("playlist")}
-        if not images and not (video and (video["thumb"] or video["playlist"])):
-            continue
-        rkey = post.get("uri", "").rsplit("/", 1)[-1]
-        try:
-            created = datetime.datetime.fromisoformat(rec.get("createdAt", "").replace("Z", "+00:00")).astimezone()
-        except ValueError:
-            created = None
-        posts.append({"id": post.get("cid") or rkey, "text": clean_text(rec.get("text", "")),
-                      "images": images, "video": video, "created": created,
-                      "likes": post.get("likeCount") or 0,
-                      "url": f"https://bsky.app/profile/{handle}/post/{rkey}"})
-    return clean_text(name) or handle, posts
-
-
-class _BlueskyService:
-    """Checks each followed account every 5 minutes in the background."""
-    REFRESH, RETRY = 300, 120
-
-    def __init__(self):
-        self.data, self.errors, self.busy, self.next_try = {}, {}, set(), {}
-        self.lock = threading.Lock()
-
-    def get(self, handle):
-        """(name, posts) or None while the first load runs; plus the last error text."""
-        if not handle:
-            return None, None
-        now = time.time()
-        with self.lock:
-            d = self.data.get(handle)
-            if (d is None or now - d[0] > self.REFRESH) and handle not in self.busy \
-                    and now >= self.next_try.get(handle, 0):
-                self.busy.add(handle)
-                threading.Thread(target=self._fetch, args=(handle,), daemon=True).start()
-            return (d[1:] if d else None), self.errors.get(handle)
-
-    def _fetch(self, handle):
-        try:
-            name, posts = fetch_bluesky(handle)
-            with self.lock:
-                self.data[handle] = (time.time(), name, posts)
-                self.errors.pop(handle, None)
-        except Exception as err:
-            with self.lock:
-                self.errors[handle] = str(err)
-                self.next_try[handle] = time.time() + self.RETRY
-        finally:
-            with self.lock:
-                self.busy.discard(handle)
-
-
-BLUESKY = _BlueskyService()
-
-
-def bsky_image(url):
-    """Download (once) and open a post's picture."""
-    import hashlib
-    os.makedirs(BSKY_CACHE, exist_ok=True)
-    path = os.path.join(BSKY_CACHE, hashlib.sha1(url.encode()).hexdigest()[:20] + ".img")
-    if not os.path.isfile(path):
-        req = urllib.request.Request(url, headers={"User-Agent": _UA})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = resp.read()
-        with open(path + ".part", "wb") as f:
-            f.write(data)
-        os.replace(path + ".part", path)
-        files = sorted((os.path.join(BSKY_CACHE, n) for n in os.listdir(BSKY_CACHE)), key=os.path.getmtime)
-        for old in files[:-BSKY_CACHE_KEEP]:
-            try:
-                os.remove(old)
-            except OSError:
-                pass
-    else:
-        os.utime(path)
-    img = Image.open(path)
-    img.load()
-    return img
-
-
-def caption_pieces(text, color=(235, 235, 245), rating_color=(255, 205, 60)):
-    """Caption as text pieces, with ratings like 13/10 picked out."""
-    pieces, pos = [], 0
-    for m in re.finditer(r"\b\d{1,2}/10\b", text):
-        if m.start() > pos:
-            pieces.append(("text", text[pos:m.start()], color))
-        pieces.append(("text", m.group(0), rating_color))
-        pos = m.end()
-    if pos < len(text):
-        pieces.append(("text", text[pos:], color))
-    return pieces or [("text", " ", None)]
-
-
-def find_rating(text):
-    m = re.findall(r"\b(\d{1,2})/10\b", text or "")
-    return f"{m[-1]}/10" if m else ""
-
-
 def fmt_price(p):
     if p is None:
         return "…"
@@ -1948,198 +1810,6 @@ class CubeOverlayStrip:
         return out
 
 
-class BlueskySource:
-    """Content type "Bluesky feed": each recent post's photo (or video) with its caption
-    scrolling underneath, one after another. On the cube: photo and caption around the
-    sides, the rating (e.g. 13/10) big on the top face."""
-    FPS = 25
-
-    def __init__(self, r, size, cube=False):
-        self.handle = clean_handle(r.get("bsky_handle"))
-        self.count = max(1, min(20, int(r.get("bsky_count") or 5)))
-        self.seconds = max(3, min(120, int(r.get("bsky_seconds") or 10)))
-        self.today_only = bool(r.get("bsky_today", True))
-        self.captions = bool(r.get("bsky_captions", True))
-        self.videos = bool(r.get("bsky_videos", True))
-        self.fit = r.get("fit", "contain")
-        self.size, self.cube = size, cube
-        self.geo = cube if isinstance(cube, TriGeometry) else None
-        self.speed = max(5, min(80, int((r.get("info") or {}).get("speed") or 20)))
-        self.view = (64, 64) if cube else size                      # the picture's frame
-        self.font = FONT3 if self.view[1] < 40 or self.view[0] < 48 else FONT5
-        self.band = self.font.cap + 2 if self.captions and not cube else 0   # caption strip below the photo
-        self.pic_size = (self.view[0], self.view[1] - self.band)
-        self.stop_evt, self.on_status = threading.Event(), (lambda text: None)
-
-    def attach(self, stop_evt, on_status):
-        self.stop_evt, self.on_status = stop_evt, on_status
-
-    def pick(self, posts):
-        import datetime
-        today = datetime.datetime.now().astimezone().date()
-        todays = [p for p in posts if p["created"] and p["created"].date() == today]
-        chosen = todays if self.today_only and todays else posts
-        return list(reversed(chosen[:self.count]))                 # oldest first, newest last
-
-    def _wrapped(self, text):
-        """Caption word-wrapped for a 64-pixel cube face: (image, height)."""
-        lines, cur = [], ""
-        for word in text.split():
-            trial = (cur + " " + word).strip()
-            if FONT5.width(trial) <= 62 or not cur:
-                cur = trial
-            else:
-                lines.append(cur)
-                cur = word
-        if cur:
-            lines.append(cur)
-        cv = _Canvas(64, max(64, len(lines) * 9 + 2))
-        for n, line in enumerate(lines):
-            run = _Run(FONT5, 1, caption_pieces(line))
-            run.draw(cv, max(0, (64 - run.width) // 2), 1 + n * 9)
-        return cv.img
-
-    def _compose(self, pic, post_run, rating, t, wrapped=None):
-        """pic: picture at self.pic_size -> full frame bytes."""
-        if not self.cube:
-            f = np.zeros((self.view[1], self.view[0], 3), np.uint8)
-            f[:pic.shape[0]] = pic
-            if self.band and post_run is not None:
-                cv = _Canvas(self.view[0], self.view[1])
-                cv.img = f
-                _marquee_run(cv, post_run, self.view[1] - self.band + 1, t, 0, self.view[0], self.speed)
-            return f.tobytes()
-        canvas = np.zeros((self.size[1], self.size[0], 3), np.uint8)
-        cube_put(canvas, "left", pic, self.geo)
-        if wrapped is not None and self.captions:
-            extra = wrapped.shape[0] - 64                 # long caption: pause, scroll up, pause
-            if extra > 0:
-                period = extra / 6 + 6
-                k = t % period
-                off = int(min(extra, max(0, (k - 3) * 6)))
-            else:
-                off = 0
-            cube_put(canvas, "right", wrapped[off:off + 64], self.geo)
-        if rating:
-            top = _Canvas(64, 64)
-            run = _Run(FONT5, 2 if FONT5.width(rating, 2) <= 62 else 1, [("text", rating, (255, 205, 60))])
-            run.draw(top, (64 - run.width) // 2, (64 - run.height) // 2)
-            cube_put(canvas, "top", top.img, self.geo)
-        return canvas.tobytes()
-
-    def _waiting(self, text, secs=2.0):
-        """Show a short message for a moment (start-up / errors)."""
-        cv = _Canvas(*self.pic_size)
-        run = _Run(self.font, 1, [("text", text, DIM)])
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < secs and not self.stop_evt.is_set():
-            img = cv.img.copy()
-            c2 = _Canvas(*self.pic_size)
-            c2.img = img
-            if run.width <= self.pic_size[0]:
-                run.draw(c2, (self.pic_size[0] - run.width) // 2, (self.pic_size[1] - run.height) // 2)
-            else:
-                _marquee_run(c2, run, (self.pic_size[1] - run.height) // 2, time.monotonic() - t0, 0,
-                             self.pic_size[0], 25)
-            yield self._compose(img[:self.pic_size[1]], None, "", 0), 1 / self.FPS
-
-    def __iter__(self):
-        if not self.handle:
-            yield from self._waiting("Enter a Bluesky handle", 5)
-            return
-        got, err = BLUESKY.get(self.handle)
-        t_start = time.monotonic()
-        while got is None and not self.stop_evt.is_set():
-            if err and time.monotonic() - t_start > 3:
-                self.on_status(f"Bluesky: {err}")
-                yield from self._waiting("Bluesky?", 5)
-                return
-            yield from self._waiting("Loading…", 0.5)
-            got, err = BLUESKY.get(self.handle)
-        if got is None:
-            return
-        name, posts = got
-        chosen = self.pick(posts)
-        if not chosen:
-            yield from self._waiting(f"No photos from {self.handle} yet", 5)
-            return
-        self.on_status("Streaming")
-        for post in chosen:
-            if self.stop_evt.is_set():
-                return
-            run = _Run(self.font, 1, caption_pieces(post["text"])) if self.captions and post["text"] else None
-            wrapped = self._wrapped(post["text"]) if self.cube and post["text"] else None
-            rating = find_rating(post["text"])
-            played = False
-            if post["video"] and self.videos:
-                played = yield from self._play_video(post, run, rating, wrapped)
-            if not played:
-                pics = post["images"] or ([post["video"]["thumb"]] if post["video"] and post["video"]["thumb"] else [])
-                yield from self._show_pictures(pics, run, rating, wrapped)
-
-    def _show_pictures(self, urls, run, rating, wrapped=None):
-        frames = []
-        w, h = self.pic_size
-        for u in urls[:4]:
-            try:
-                frames.append(np.frombuffer(fit_frame(bsky_image(u), self.pic_size, self.fit), np.uint8)
-                              .reshape(h, w, 3))
-            except Exception:
-                continue
-        if not frames:
-            return
-        # long enough for the caption to scroll past once, at least the set time
-        need = self.seconds
-        if self.band and run is not None and run.width > w:
-            need = max(need, (run.width + w) / self.speed + 1)
-        if wrapped is not None and wrapped.shape[0] > 64:
-            need = max(need, (wrapped.shape[0] - 64) / 6 + 6)
-        t0 = time.monotonic()
-        while not self.stop_evt.is_set():
-            t = time.monotonic() - t0
-            if t >= need:
-                return
-            pic = frames[min(len(frames) - 1, int(t / need * len(frames)))]
-            yield self._compose(pic, run, rating, t, wrapped), 1 / self.FPS
-
-    def _play_video(self, post, run, rating, wrapped=None):
-        """Download the post's video (once, via yt-dlp) and play it with the caption. False if it can't."""
-        try:
-            self.on_status("Bluesky: getting video…")
-            kind, path = youtube_prepare(post["url"], lambda s: None, self.stop_evt)
-            if kind != "file":
-                return False
-            video = VideoSource(path, self.pic_size, self.fit)
-        except Exception:
-            self.on_status("Streaming")
-            return False
-        self.on_status("Streaming")
-        t0, frames = time.monotonic(), 0
-        limit = max(self.seconds, 60)
-        for data, delay in video:
-            if self.stop_evt.is_set() or time.monotonic() - t0 > limit:
-                break
-            frames += 1
-            base = np.frombuffer(data, np.uint8).reshape(self.pic_size[1], self.pic_size[0], 3)
-            n = max(1, int(round(delay / 0.04)))
-            for _ in range(n):
-                yield self._compose(base, run, rating, time.monotonic() - t0, wrapped), delay / n
-        return frames > 0
-
-
-def _marquee_run(cv, run, y, t, x0, x1, speed):
-    span = x1 - x0
-    gap = max(span // 3, 8 * run.scale)
-    period = run.width + gap
-    off = int(t * speed * run.scale) % period
-    x = x0 + span - off
-    while x > x0 - period:
-        x -= period
-    while x < x1:
-        run.draw(cv, x, y, clip=(x0, x1))
-        x += period
-
-
 class InfoSource:
     """Content type "Info screen": clock / date / weather / tickers, 25 frames a second."""
     FPS = 25
@@ -2201,13 +1871,6 @@ class OverlayStrip:
             moving += self.r.agenda_pieces(now, "next")
         if i["show_sports"] and i["sports"]:
             moving += ([("text", "   ", None)] if moving else []) + score_pieces(i, i["hour24"])
-        if i["bsky_alert"]:
-            got, _ = BLUESKY.get(i["bsky_alert"])
-            if got:
-                fresh = [p for p in got[1] if p["created"] and time.time() - p["created"].timestamp() < 3 * 3600]
-                if fresh:
-                    moving += ([("text", "   ", None)] if moving else []) + [("text", "New: ", (120, 190, 255))] + \
-                        caption_pieces(fresh[0]["text"][:120] or "new post")
         if i["show_stocks"] and (self.r.symbols or i["movers"]):
             moving += ([("text", "   ", None)] if moving else []) + self.r.stock_pieces(quotes, time.time())
         if moving and x < self.w - 8:
@@ -2248,9 +1911,6 @@ def open_receiver_source(r, size):
         cube = get_geometry(r)                  # a row of cubes: per-face content repeats on each
     if r.get("source") == "info":
         return InfoSource(info, size, cube)
-    if r.get("source") == "bluesky":
-        src = BlueskySource(r, size, cube)
-        return src if (info.get("overlay") or "none") == "none" or cube else OverlaySource(src, info, size, cube)
     src = _open_base_source(r, size)
     if (info.get("overlay") or "none") != "none":
         src = OverlaySource(src, info, size, cube)
@@ -2401,8 +2061,6 @@ def _content_label(r):
         m = r.get("folder_minutes", 5)
         every = f"{m:g} min" if m >= 1 else f"{round(m * 60)} s"
         return f"▣ Folder {name} ({'shuffled' if r.get('folder_order') == 'shuffle' else 'in order'}, every {every})"
-    if r.get("source") == "bluesky":
-        return "◆ Bluesky @" + (r.get("bsky_handle") or "—")
     if r.get("source") == "youtube":
         url = r.get("youtube_url") or "—"
         return "▶ YouTube " + re.sub(r"^https?://(www\.)?", "", url)[:40]
@@ -2912,7 +2570,9 @@ def normalize_receiver(r, index=0):
         out["fit"] = "contain"
     if out["stop_action"] not in ("effects", "off"):
         out["stop_action"] = "effects"
-    if out["source"] not in ("file", "animation", "youtube", "info", "bluesky", "folder"):
+    if out["source"] == "bluesky":                # Bluesky feeds were removed: show the info screen instead
+        out["source"] = "info"
+    if out["source"] not in ("file", "animation", "youtube", "info", "folder"):
         out["source"] = "file"
     out["folder"] = str(out.get("folder") or "").strip().strip('"')
     try:
@@ -2922,14 +2582,6 @@ def normalize_receiver(r, index=0):
     if out["folder_order"] not in ("order", "shuffle"):
         out["folder_order"] = "order"
     out["folder_subfolders"] = bool(out.get("folder_subfolders"))
-    out["bsky_handle"] = clean_handle(out.get("bsky_handle"))
-    for k, lo, hi in (("bsky_count", 1, 20), ("bsky_seconds", 3, 120)):
-        try:
-            out[k] = max(lo, min(hi, int(out[k])))
-        except (TypeError, ValueError):
-            out[k] = RECEIVER_DEFAULTS[k]
-    for k in ("bsky_today", "bsky_captions", "bsky_videos"):
-        out[k] = bool(out.get(k))
     out["info"] = normalize_info(out.get("info"))
     out["youtube_url"] = str(out.get("youtube_url") or "").strip()
     if not isinstance(out["anim_params"], dict):

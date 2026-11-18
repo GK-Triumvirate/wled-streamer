@@ -126,8 +126,8 @@ def resolve_calendars(info):
             lines.append(line)
     return dict(info, calendars="\n".join(lines))
 MAX_UPLOAD = 1024 * 1024 * 1024          # 1 GB
-RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info", "bsky_handle", "bsky_count", "bsky_seconds", "bsky_today",
-                "bsky_captions", "bsky_videos", "size", "fit", "source", "animation", "anim_params", "anim_fps",
+RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info",
+                "size", "fit", "source", "animation", "anim_params", "anim_fps",
                 "device", "layout", "tri_panels", "tri_pitch", "tri_row", "ml_stream_layer", "ml_effects_layer")
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()\-]+")
 
@@ -870,24 +870,6 @@ class Handler(BaseHTTPRequestHandler):
                          "gifs": sum(1 for f in files if f.lower().endswith(".gif")),
                          "first": [os.path.basename(f) for f in files[:5]]})
 
-    def api_bluesky_check(self, q):
-        import datetime
-        handle = core.clean_handle(self._json_body().get("handle"))
-        if not handle:
-            self._send(200, {"ok": False, "error": "Enter a Bluesky handle, e.g. weratedogs.com"})
-            return
-        try:
-            name, posts = core.fetch_bluesky(handle)
-        except Exception as err:
-            self._send(200, {"ok": False, "error": str(err)})
-            return
-        with core.BLUESKY.lock:
-            core.BLUESKY.data[handle] = (time.time(), name, posts)
-        today = datetime.datetime.now().astimezone().date()
-        n_today = sum(1 for p in posts if p["created"] and p["created"].date() == today)
-        self._send(200, {"ok": True, "handle": handle, "name": name, "posts": len(posts), "today": n_today,
-                         "latest": posts[0]["text"][:120] if posts else ""})
-
     def api_moonlight_setup(self, q):
         """Create/fix the stream layer on a MoonLight device (saved there, left switched off)."""
         d = self._json_body()
@@ -1001,7 +983,6 @@ ROUTES = [
     (r"/api/info/options", "GET", Handler.api_info_options),
     (r"/api/info/check", "POST", Handler.api_info_check),
     (r"/api/info/preview", "POST", Handler.api_info_preview),
-    (r"/api/bluesky/check", "POST", Handler.api_bluesky_check),
     (r"/api/folder/check", "POST", Handler.api_folder_check),
     (r"/api/youtube/update", "POST", Handler.api_youtube_update),
     (r"/api/animations", "GET", Handler.api_animations),

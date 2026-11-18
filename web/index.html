@@ -186,7 +186,6 @@
         <button data-v="animation">Animation</button>
         <button data-v="youtube">YouTube</button>
         <button data-v="info">Clock &amp; info</button>
-        <button data-v="bluesky">Bluesky</button>
         <button data-v="folder">Folder</button>
       </div>
 
@@ -208,22 +207,6 @@
 
       <div id="infoNote" class="note" hidden>Clock, date, weather, calendar, scores and stocks laid out for this
         panel - set them up with the card below.</div>
-
-      <div id="bskyBox" hidden>
-        <label class="f" for="fBsky">Bluesky account</label>
-        <div class="row" style="flex-wrap:nowrap">
-          <input class="in" id="fBsky" placeholder="weratedogs.com" autocapitalize="off" autocorrect="off">
-          <button class="btn" id="bskyCheck">Check</button>
-        </div>
-        <div class="grid2">
-          <div><label class="f" for="fBskyN">Latest posts</label><input class="in" id="fBskyN" type="number" min="1" max="20"></div>
-          <div><label class="f" for="fBskyS">Seconds per photo</label><input class="in" id="fBskyS" type="number" min="3" max="120"></div>
-        </div>
-        <div class="switch"><span>Only today's posts (when there are any)</span><input type="checkbox" id="fBskyToday"></div>
-        <div class="switch"><span>Captions</span><input type="checkbox" id="fBskyCap"></div>
-        <div class="switch"><span>Play videos</span><input type="checkbox" id="fBskyVid"></div>
-        <div class="note" id="bskyNote">Any public Bluesky account - WeRateDogs is weratedogs.com. Checked for new posts every 5 minutes.</div>
-      </div>
 
       <div id="ytBox" hidden>
         <label class="f" for="fYt">YouTube link (video or live stream)</label>
@@ -377,9 +360,6 @@
     <div class="sec"><h3>Strip over other content</h3>
       <div class="seg" id="ipOverlay"><button data-v="none">Off</button><button data-v="top">Top</button><button data-v="bottom">Bottom</button></div>
       <div class="note">The strip shows what's ticked under Screen: clock, temperature, next event, scores and stocks.</div>
-      <label class="f" for="ipAlert">New Bluesky posts from</label>
-      <input class="in" id="ipAlert" placeholder="weratedogs.com" autocapitalize="off" autocorrect="off">
-      <div class="note">A post from the last 3 hours scrolls by in the strip. Leave empty for none.</div>
     </div>
     <div class="sec" id="ipCubeSec"><h3>Cube faces</h3>
       <label class="f" for="ipCubeL">Left face</label><select class="in" id="ipCubeL"></select>
@@ -510,7 +490,7 @@ const DEFAULTS = { name: "", host: "", file: "", size: "128x128", fit: "contain"
   schedule_enabled: false, on_time: "18:00", off_time: "23:00", days: [true, true, true, true, true, true, true],
   stream_on_launch: false, source: "animation", animation: "plasma.py", anim_params: {}, anim_fps: 30,
   device: "wled", layout: "matrix", tri_panels: [[1, 3], [0, 0], [2, 2]], tri_pitch: "2", tri_row: [], ml_stream_layer: "Stream", ml_effects_layer: "Layer",
-  info: {}, folder: "", folder_minutes: 5, folder_order: "order", folder_subfolders: false, bsky_handle: "", bsky_count: 5, bsky_seconds: 10, bsky_today: true, bsky_captions: true, bsky_videos: true };
+  info: {}, folder: "", folder_minutes: 5, folder_order: "order", folder_subfolders: false };
 const FACES = ["Top", "Left", "Right"], ROTS = ["0°", "90°", "180°", "270°"];
 
 async function openEditor(id) {
@@ -536,9 +516,6 @@ async function openEditor(id) {
   layoutPicked = !!r; renderTri(); renderRow(); showDevice();
   $("fFolder").value = ed.folder || ""; $("fFolderMin").value = ed.folder_minutes; setSeg("folderOrder", ed.folder_order);
   $("fFolderSub").checked = ed.folder_subfolders; $("folderNote").className = "note";
-  $("fBsky").value = ed.bsky_handle; $("fBskyN").value = ed.bsky_count; $("fBskyS").value = ed.bsky_seconds;
-  $("fBskyToday").checked = ed.bsky_today; $("fBskyCap").checked = ed.bsky_captions; $("fBskyVid").checked = ed.bsky_videos;
-  $("bskyNote").className = "note";
   await loadInfoOptions(); ed.info = Object.assign({}, infoOpts.defaults, ed.info || {}); infoSummary();
   renderDays();
   $("sheet").classList.add("open"); $("sheet").scrollTop = 0; document.body.style.overflow = "hidden";
@@ -557,11 +534,11 @@ function setSeg(id, v) { [...$(id).children].forEach(b => b.classList.toggle("on
 $("srcSeg").onclick = (e) => { if (!e.target.dataset.v) return; ed.source = e.target.dataset.v; setSeg("srcSeg", ed.source); showSource(); };
 $("stopSeg").onclick = (e) => { if (!e.target.dataset.v) return; ed.stop_action = e.target.dataset.v; setSeg("stopSeg", ed.stop_action); };
 function showSource() {
-  const anim = ed.source === "animation", yt = ed.source === "youtube", info = ed.source === "info", bs = ed.source === "bluesky",
+  const anim = ed.source === "animation", yt = ed.source === "youtube", info = ed.source === "info",
         fo = ed.source === "folder";
   $("fileBox").hidden = anim || info; $("animBox").hidden = !anim;
-  $("ytBox").hidden = !yt; $("mediaPick").hidden = yt || bs || fo; $("folderBox").hidden = !fo;
-  $("bskyBox").hidden = !bs; $("infoNote").hidden = !info;
+  $("ytBox").hidden = !yt; $("mediaPick").hidden = yt || fo; $("folderBox").hidden = !fo;
+  $("infoNote").hidden = !info;
   if (anim) { renderParams(); restartPreview(); } else stopPreview();
 }
 $("ytCheck").onclick = async () => {
@@ -854,18 +831,6 @@ $("folderCheck").onclick = async () => {
   } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
 };
 
-// Bluesky
-$("bskyCheck").onclick = async () => {
-  const n = $("bskyNote"); n.className = "note"; n.textContent = "Looking up the account…";
-  try {
-    const r = await api("POST", "/api/bluesky/check", { handle: $("fBsky").value });
-    if (!r.ok) { n.className = "note bad"; n.textContent = "✗ " + r.error; return; }
-    $("fBsky").value = r.handle;
-    n.className = "note ok"; n.textContent = `✓ ${r.name}: ${r.posts} recent posts with photos or videos, ${r.today} today.` +
-      (r.latest ? ` Latest: ${r.latest}` : "");
-  } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
-};
-
 // clock / weather / calendar / stocks / scores settings (edits ed.info)
 let infoOpts = null, inf = null, ipSid = null, ipTimer = null, ipDebounce = null, ipMode = "screen";
 async function loadInfoOptions() { if (!infoOpts) infoOpts = await api("GET", "/api/info/options"); }
@@ -906,7 +871,6 @@ function openInfo() {
   chipSet("ipSports", o.sports.map(x => [x.key, x.name]), k => sp.has(k), (k, v) => { v ? sp.add(k) : sp.delete(k); inf.sports = o.sports.map(x => x.key).filter(x => sp.has(x)).join(","); });
   $("ipTeams").value = inf.sports_teams; $("ipUpcoming").checked = inf.sports_upcoming; $("ipFinals").checked = inf.sports_finals;
   segVal("ipOverlay", inf.overlay);
-  $("ipAlert").value = inf.bsky_alert;
   $("ipCubeSec").hidden = !cube;
   const opts = (skipWide) => Object.entries(o.cube).filter(([k]) => !(skipWide && k === "wide")).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
   $("ipCubeL").innerHTML = opts(false); $("ipCubeR").innerHTML = opts(true); $("ipCubeT").innerHTML = opts(true);
@@ -924,7 +888,6 @@ function readInfo() {
   inf.stocks = $("ipStocks").value; inf.movers_count = Math.max(1, Math.min(15, +$("ipMoversN").value || 5));
   inf.speed = +$("ipSpeed").value || 20; inf.calendars = $("ipCals").value;
   inf.sports_teams = $("ipTeams").value; inf.sports_upcoming = $("ipUpcoming").checked; inf.sports_finals = $("ipFinals").checked;
-  inf.bsky_alert = $("ipAlert").value.trim().replace(/^@/, "");
   inf.cube_left = $("ipCubeL").value; inf.cube_right = $("ipCubeR").value; inf.cube_top = $("ipCubeT").value;
   inf.cube_top_rot = +$("ipCubeRot").value; $("ipCubeR").disabled = inf.cube_left === "wide";
   return inf;
@@ -991,10 +954,6 @@ function collect() {
   ed.folder_minutes = +$("fFolderMin").value || 5;
   if (ed.source === "folder" && !(ed.folder_minutes >= 0.1 && ed.folder_minutes <= 1440))
     throw new Error("Change every: enter minutes between 0.1 and 1440.");
-  ed.bsky_handle = $("fBsky").value.trim().replace(/^@/, ""); ed.bsky_count = Math.max(1, Math.min(20, +$("fBskyN").value || 5));
-  ed.bsky_seconds = Math.max(3, Math.min(120, +$("fBskyS").value || 10));
-  ed.bsky_today = $("fBskyToday").checked; ed.bsky_captions = $("fBskyCap").checked; ed.bsky_videos = $("fBskyVid").checked;
-  if (ed.source === "bluesky" && !ed.bsky_handle) throw new Error("Enter a Bluesky handle, e.g. weratedogs.com");
   if (ed.source === "file" && !ed.file) throw new Error("Pick or upload a GIF or video.");
   if (ed.source === "youtube" && !/^https?:\/\//.test(ed.youtube_url)) throw new Error("Paste a YouTube link (starting with https://).");
   if (ed.schedule_enabled && !ed.days.some(Boolean)) throw new Error("Tick at least one day for the schedule.");
