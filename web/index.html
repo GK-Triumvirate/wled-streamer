@@ -157,23 +157,6 @@
         <div class="note">Pictures are drawn on a 128×128 canvas and folded onto the cube's three faces.
           Set which face each panel in the chain is, and how it's turned.</div>
         <div id="triRows"></div>
-        <label class="f" for="fPitch">Panels</label>
-        <select class="in" id="fPitch">
-          <option value="2">P2 (128 mm faces)</option>
-          <option value="2.5">P2.5 (160 mm faces)</option>
-        </select>
-        <label class="f" for="fMapping">Folded onto the faces by</label>
-        <select class="in" id="fMapping">
-          <option value="app">This app (chain order)</option>
-          <option value="ledmap">The device (WLED ledmap, 128x128)</option>
-        </select>
-        <div class="note">“The device”: a WLED cube whose ledmap folds a 128x128 picture onto its faces (the chain panels above are then ignored).</div>
-        <label class="f">More cubes in a row</label>
-        <div class="note">Cubes side by side, corners facing you, left to right (this cube is the left-most).
-          They share one wide canvas laid out where each LED really is, so content flows from cube to cube.</div>
-        <div id="rowCubes"></div>
-        <div class="row" style="margin-top:10px"><button class="btn" id="addCubeBtn">+ New cube</button></div>
-        <select class="in" id="addKnownCube" style="margin-top:8px" aria-label="Add one of your cubes"></select>
       </div>
       <div id="mlBox" hidden>
         <label class="f" for="fMlStream">Stream layer (holds Network Receive)</label>
@@ -454,7 +437,7 @@ function renderList() {
     if (L.children[i] !== c) L.insertBefore(c, L.children[i]);
     c.querySelector(".nm").textContent = r.name;
     const st = c.querySelector(".st"); st.textContent = r.status.text; st.className = "pill st " + r.status.state;
-    c.querySelector(".meta").innerHTML = `${esc(r.host)} · ${r.layout === "triumvirate" ? ((r.tri_row || []).length ? `row of ${r.tri_row.length + 1} cubes` : "cube") : esc(r.size)}${r.device === "moonlight" ? " · MoonLight" : ""} · ${esc(r.content)}` +
+    c.querySelector(".meta").innerHTML = `${esc(r.host)} · ${r.layout === "triumvirate" ? "cube" : esc(r.size)}${r.device === "moonlight" ? " · MoonLight" : ""} · ${esc(r.content)}` +
       (r.schedule_enabled ? `<br>⏰ ${esc(r.schedule_text)}` : "");
     const running = r.status.running ?? (r.status.state === "streaming");
     const tog = c.querySelector(".tog");
@@ -503,7 +486,7 @@ function pollFrames() {
 const DEFAULTS = { name: "", host: "", file: "", size: "128x128", fit: "contain", brightness: 100, stop_action: "effects",
   schedule_enabled: false, on_time: "18:00", off_time: "23:00", days: [true, true, true, true, true, true, true],
   stream_on_launch: false, source: "animation", animation: "plasma.py", anim_params: {}, anim_fps: 30,
-  device: "wled", layout: "matrix", tri_panels: [[1, 3], [0, 0], [2, 2]], tri_pitch: "2", tri_mapping: "app", tri_row: [], ml_stream_layer: "Stream", ml_effects_layer: "Layer",
+  device: "wled", layout: "matrix", tri_panels: [[1, 3], [0, 0], [2, 2]], ml_stream_layer: "Stream", ml_effects_layer: "Layer",
   info: {}, folder: "", folder_minutes: 5, folder_order: "order", folder_subfolders: false };
 const FACES = ["Top", "Left", "Right"], ROTS = ["0°", "90°", "180°", "270°"];
 
@@ -525,10 +508,7 @@ async function openEditor(id) {
   for (const k in DEFAULTS) if (ed[k] === undefined) ed[k] = JSON.parse(JSON.stringify(DEFAULTS[k]));
   $("fLayout").value = ed.layout; $("fMlStream").value = ed.ml_stream_layer; $("fMlEffects").value = ed.ml_effects_layer;
   $("mlNote").textContent = ""; $("mlLayers").innerHTML = "";
-  if (!ed.tri_row) ed.tri_row = [];
-  $("fPitch").value = ed.tri_pitch || "2";
-  $("fMapping").value = ed.tri_mapping || "app";
-  layoutPicked = !!r; renderTri(); renderRow(); showDevice();
+  layoutPicked = !!r; renderTri(); showDevice();
   $("fFolder").value = ed.folder || ""; $("fFolderMin").value = ed.folder_minutes; setSeg("folderOrder", ed.folder_order);
   $("fFolderSub").checked = ed.folder_subfolders; $("folderNote").className = "note";
   await loadInfoOptions(); ed.info = Object.assign({}, infoOpts.defaults, ed.info || {}); infoSummary();
@@ -610,85 +590,6 @@ function renderTri() {
     row.querySelector(".tf").onchange = (e) => { p[0] = +e.target.value; if (ed.source === "animation") restartPreview(300); };
     row.querySelector(".tr").onchange = (e) => { p[1] = +e.target.value; if (ed.source === "animation") restartPreview(300); };
     box.appendChild(row);
-  });
-}
-const prevIfAnim = (d) => { if (ed.source === "animation") restartPreview(d); };
-$("fPitch").onchange = () => { ed.tri_pitch = $("fPitch").value; prevIfAnim(300); };
-$("fMapping").onchange = () => { ed.tri_mapping = $("fMapping").value; prevIfAnim(300); };
-$("addCubeBtn").onclick = () => {
-  if (ed.tri_row.length >= 7) { toast("Up to 8 cubes in a row.", 1); return; }
-  const prev = ed.tri_row.length ? ed.tri_row[ed.tri_row.length - 1] : { device: ed.device, pitch: ed.tri_pitch, mapping: ed.tri_mapping, tri_panels: ed.tri_panels };
-  ed.tri_row.push({ host: "", device: prev.device, pitch: prev.pitch || "2", gap_mm: 0,
-                    mapping: prev.mapping || prev.tri_mapping || "app",
-                    tri_panels: JSON.parse(JSON.stringify(prev.tri_panels)) });
-  renderRow(); prevIfAnim(300);
-};
-function knownCubes() {
-  // Triumvirate receivers, and 128x128 matrix receivers (WLED cubes whose ledmap folds the picture)
-  return state.receivers.filter(r => r.host && r.id !== edId && (r.layout === "triumvirate" || r.size === "128x128"));
-}
-$("addKnownCube").onchange = () => {
-  const r = state.receivers.find(x => x.id === $("addKnownCube").value);
-  $("addKnownCube").value = "";
-  if (!r) return;
-  const hosts = [$("fHost").value.trim(), ...ed.tri_row.map(c => c.host)];
-  if (hosts.includes(r.host)) { toast(`${r.name} is already in this row.`, 1); return; }
-  if (ed.tri_row.length >= 7) { toast("Up to 8 cubes in a row.", 1); return; }
-  // copy the cube's own settings: IP, device, panels and wiring
-  ed.tri_row.push({ host: r.host, device: r.device || "wled", pitch: r.tri_pitch || "2", gap_mm: 0,
-                    mapping: r.layout === "triumvirate" ? (r.tri_mapping || "app") : "ledmap",
-                    tri_panels: JSON.parse(JSON.stringify(r.tri_panels)) });
-  renderRow(); prevIfAnim(300); toast("Added " + r.name);
-};
-function renderRow() {
-  const known = knownCubes(), pick = $("addKnownCube");
-  pick.hidden = !known.length;
-  pick.innerHTML = `<option value="">Or add one of your cubes…</option>` +
-    known.map(r => `<option value="${esc(r.id)}">${esc(r.name)} (${esc(r.host)})</option>`).join("");
-  const box = $("rowCubes"); box.innerHTML = "";
-  const opts = (list, v) => list.map(([val, t]) => `<option value="${val}"${String(val) === String(v) ? " selected" : ""}>${t}</option>`).join("");
-  ed.tri_row.forEach((c, i) => {
-    const d = document.createElement("div");
-    d.style.cssText = "margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px";
-    d.innerHTML = `<div class="row" style="justify-content:space-between"><b>Cube ${i + 2}</b>` +
-      `<button class="btn rm" aria-label="Remove cube ${i + 2}">Remove</button></div>` +
-      `<label class="f">IP address</label><input class="in ch" value="${esc(c.host)}" placeholder="192.168.1.51" autocapitalize="off" autocorrect="off">` +
-      `<div class="row" style="margin-top:8px;flex-wrap:nowrap">` +
-      `<select class="in cd" aria-label="Cube ${i + 2} device">${opts([["wled", "WLED"], ["moonlight", "MoonLight"]], c.device)}</select>` +
-      `<select class="in cp" aria-label="Cube ${i + 2} panels">${opts([["2", "P2"], ["2.5", "P2.5"]], c.pitch)}</select></div>` +
-      `<select class="in cm" style="margin-top:8px" aria-label="Cube ${i + 2} folding">${opts([["app", "Folded by this app"], ["ledmap", "Folded by WLED ledmap"]], c.mapping || "app")}</select>` +
-      `<label class="f">Space from the cube to its left (mm, seen from the front)</label>` +
-      `<input class="in cg" type="number" min="0" step="1" inputmode="decimal" value="${c.gap_mm || 0}">` +
-      `<details style="margin-top:8px"><summary style="color:var(--dim);font-size:14px">Panel wiring</summary><div class="cw"></div></details>` +
-      `<div class="row" style="margin-top:8px"><button class="btn cml"${c.device === "moonlight" ? "" : " hidden"}>Set up MoonLight layer</button></div>` +
-      `<div class="note cn"></div>`;
-    d.querySelector(".rm").onclick = () => { ed.tri_row.splice(i, 1); renderRow(); prevIfAnim(300); };
-    d.querySelector(".ch").oninput = (e) => { c.host = e.target.value.trim(); };
-    d.querySelector(".cd").onchange = (e) => { c.device = e.target.value; d.querySelector(".cml").hidden = c.device !== "moonlight"; };
-    d.querySelector(".cp").onchange = (e) => { c.pitch = e.target.value; prevIfAnim(300); };
-    d.querySelector(".cm").onchange = (e) => { c.mapping = e.target.value; prevIfAnim(300); };
-    d.querySelector(".cg").onchange = (e) => { c.gap_mm = Math.max(0, +e.target.value || 0); prevIfAnim(300); };
-    const cw = d.querySelector(".cw");
-    c.tri_panels.forEach((p, j) => {
-      const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "8px"; row.style.flexWrap = "nowrap";
-      row.innerHTML = `<span style="min-width:62px;color:var(--dim);font-size:14px">Panel ${j + 1}</span>` +
-        `<select class="in tf">${opts(FACES.map((t, k) => [k, t]), p[0])}</select>` +
-        `<select class="in tr">${opts(ROTS.map((t, k) => [k, t]), p[1])}</select>`;
-      row.querySelector(".tf").onchange = (e) => { p[0] = +e.target.value; prevIfAnim(300); };
-      row.querySelector(".tr").onchange = (e) => { p[1] = +e.target.value; prevIfAnim(300); };
-      cw.appendChild(row);
-    });
-    d.querySelector(".cml").onclick = async () => {
-      const layer = $("fMlStream").value.trim(), n = d.querySelector(".cn");
-      if (!c.host || !layer) { toast("Enter this cube's IP address and the stream layer name first.", 1); return; }
-      if (!confirm(`Create or fix the “${layer}” layer on ${c.host}?`)) return;
-      n.className = "note"; n.textContent = "Setting up…";
-      try {
-        const r = await api("POST", "/api/moonlight_setup", { host: c.host, layer, layout: "triumvirate" });
-        n.className = r.ok ? "note ok" : "note bad"; n.textContent = r.ok ? `✓ “${layer}” is ready on ${c.host}.` : "✗ " + r.error;
-      } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
-    };
-    box.appendChild(d);
   });
 }
 function mlCheck(r) {
@@ -862,8 +763,7 @@ function restartPreview(delay) {
     stopPreview();
     try {
       const r = await api("POST", "/api/preview", { animation: ed.animation, params: curParams(), size: $("fSize").value || "128x128",
-                                                    layout: ed.layout, tri_panels: ed.tri_panels,
-                                                    tri_pitch: ed.tri_pitch, tri_mapping: ed.tri_mapping, tri_row: ed.tri_row });
+                                                    layout: ed.layout, tri_panels: ed.tri_panels });
       previewSid = r.id; tickPreview(r.id);
     } catch (e) { $("animAbout").textContent = "Preview: " + e.message; }
   }, delay || 0);
@@ -938,7 +838,7 @@ function openInfo() {
   $("ipCubeR").disabled = inf.cube_left === "wide";
   document.querySelectorAll("[id^=ipNote-]").forEach(n => n.className = "note");
   ipMode = ed.source === "info" || inf.overlay === "none" ? "screen" : "strip"; segVal("ipMode", ipMode);
-  $("ipCap").textContent = cube && (ed.tri_row || []).length ? "The row of cubes, as seen from the front" : cube ? "Cube faces, unfolded: left | right | top" : `Preview at ${$("fSize").value || "128x128"}`;
+  $("ipCap").textContent = cube ? "Cube faces, unfolded: left | right | top" : `Preview at ${$("fSize").value || "128x128"}`;
   $("infoSheet").classList.add("open"); $("infoSheet").scrollTop = 0;
   ipPreview();
 }
@@ -967,8 +867,7 @@ async function ipPreview() {
   ipStop();
   try {
     const r = await api("POST", "/api/info/preview", { info: readInfo(), size: $("fSize").value || "128x128",
-                                                       layout: $("fLayout").value, mode: ipMode, tri_panels: ed.tri_panels,
-                                                       tri_pitch: ed.tri_pitch, tri_mapping: ed.tri_mapping, tri_row: ed.tri_row });
+                                                       layout: $("fLayout").value, mode: ipMode });
     ipSid = r.id; ipTick(r.id);
   } catch (e) { $("ipCap").textContent = "Preview: " + e.message; }
 }
@@ -1002,10 +901,6 @@ function collect() {
   if (!ed.host) throw new Error("Enter the receiver's IP address.");
   if (ed.layout === "triumvirate" && new Set(ed.tri_panels.map(p => p[0])).size !== 3)
     throw new Error("Each cube panel needs a different face (top, left, right).");
-  if (ed.layout === "triumvirate") ed.tri_row.forEach((c, i) => {
-    if (!c.host) throw new Error(`Enter the IP address of cube ${i + 2}, or remove it.`);
-    if (new Set(c.tri_panels.map(p => p[0])).size !== 3) throw new Error(`Cube ${i + 2}: each panel needs a different face.`);
-  });
   if (ed.device === "moonlight" && !ed.ml_stream_layer) throw new Error("Enter the MoonLight stream layer name (e.g. Stream).");
   if (ed.device === "moonlight" && ed.ml_effects_layer === ed.ml_stream_layer)
     throw new Error("The effects layer must be a different layer from the stream layer.");
