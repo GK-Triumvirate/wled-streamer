@@ -128,7 +128,7 @@ def resolve_calendars(info):
 MAX_UPLOAD = 1024 * 1024 * 1024          # 1 GB
 RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info",
                 "size", "fit", "source", "animation", "anim_params", "anim_fps",
-                "device", "layout", "tri_panels", "tri_pitch", "tri_mapping", "tri_row", "ml_stream_layer", "ml_effects_layer")
+                "device", "layout", "tri_panels", "ml_stream_layer", "ml_effects_layer")
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()\-]+")
 
 
@@ -283,9 +283,8 @@ class Controller:
             if rt.streamer:
                 return None
             try:
-                targets = core.stream_targets(r)
-                if not all(h for h, _, _ in targets):
-                    raise ValueError("No IP address set" + (" for every cube." if len(targets) > 1 else "."))
+                if not r["host"]:
+                    raise ValueError("No IP address set.")
                 size = core.canvas_size(r)
                 mapper = core.get_mapper(r)
                 source = core.open_receiver_source(r, size)
@@ -293,25 +292,34 @@ class Controller:
                 msg = str(err)
                 rt.status = ("Schedule couldn't start: " if from_schedule else "Can't start: ") + msg
                 return msg
+            host = r["host"]
+            moonlight = r["device"] == "moonlight"
             stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
 
-            def turn_on(host, device):
+            def turn_on():
                 try:
-                    core.device_turn_on(host, device, stream_layer, effects_layer)
-                except RuntimeError as err:
-                    rt.status = str(err)
-            for host, device, _ in targets:
-                threading.Thread(target=turn_on, args=(host, device), daemon=True).start()
+                    # lor 0 = make sure a leftover "live override" doesn't hide the stream
+                    core.wled_post_state(host, {"on": True} if moonlight else {"on": True, "lor": 0})
+                except Exception:
+                    pass
+                if moonlight:
+                    # MoonLight: show the stream layer alone (live only - nothing saved on the device)
+                    try:
+                        core.ml_switch_to_stream(host, stream_layer, effects_layer)
+                    except Exception as err:
+                        rt.status = (f"MoonLight didn't switch layers ({err}) - check the layer names "
+                                     f"“{stream_layer}” / “{effects_layer}” in Edit")
+            threading.Thread(target=turn_on, daemon=True).start()
             rt.frame_size = size
             rt.status = "Starting…"
             rt.started_by_schedule = from_schedule
-            rt.streamer = core.Streamer(targets[0][0], source,
+            rt.streamer = core.Streamer(host, source,
                                         get_brightness=lambda r=r: r["brightness"],
                                         on_frame=lambda data, rt=rt: setattr(rt, "latest_frame", data),
                                         on_status=lambda text, rt=rt: (None if text.startswith("Streaming")
                                                                        and rt.status.startswith("MoonLight")
                                                                        else setattr(rt, "status", text)),
-                                        targets=[(h, m) for h, _, m in targets], preview=mapper)
+                                        mapper=mapper)
             rt.streamer.start()
             return None
 
@@ -327,19 +335,32 @@ class Controller:
             rt.started_by_schedule = False
             rt.status = "Stopped"
             rt.latest_frame = None
-            turn_off = r["stop_action"] == "off"
-            targets = [(h, d) for h, d, _ in core.stream_targets(r) if h]
+            host, turn_off = r["host"], r["stop_action"] == "off"
+            moonlight = r["device"] == "moonlight"
             stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
-        if release and targets:
+        if release and host:
             def do_release():
-                streamer.join(timeout=2)                    # make sure no frame is still in flight
-                threads = [threading.Thread(target=core.device_release, daemon=True,
-                                            args=(h, d, turn_off, stream_layer, effects_layer))
-                           for h, d in targets]
-                for x in threads:
-                    x.start()
-                for x in threads:
-                    x.join()
+                streamer.join(timeout=2)
+                if moonlight:
+                    # MoonLight holds the last frame, so switch back to its own effects layer
+                    for _ in range(3):
+                        try:
+                            core.ml_switch_to_effects(host, stream_layer, effects_layer)
+                            if turn_off:
+                                core.wled_post_state(host, {"on": False})
+                            break
+                        except Exception:
+                            time.sleep(1)
+                    return
+                state = {"live": False}
+                if turn_off:
+                    state["on"] = False
+                for _ in range(3):
+                    try:
+                        core.wled_post_state(host, state)
+                        break
+                    except Exception:
+                        time.sleep(1)
             t = threading.Thread(target=do_release, daemon=True)
             t.start()
             self._release_threads = [x for x in self._release_threads if x.is_alive()] + [t]
@@ -489,12 +510,11 @@ class InfoPreview:
     def __init__(self, info, size, cube=False, strip=False):
         info = core.normalize_info(info)
         self.cube, self.strip, self.size = cube, strip, size
-        self.geo = cube if isinstance(cube, core.TriGeometry) else None    # a row of cubes: shown as seen
         if strip:
             info = dict(info, overlay=info["overlay"] if info["overlay"] != "none" else "bottom")
-            self.r = core.CubeOverlayStrip(info, size, self.geo) if cube else core.OverlayStrip(info, size)
+            self.r = (core.CubeOverlayStrip if cube else core.OverlayStrip)(info, size)
         else:
-            self.r = core.CubeInfoRenderer(info, size, self.geo) if cube else core.InfoRenderer(info, size)
+            self.r = (core.CubeInfoRenderer if cube else core.InfoRenderer)(info, size)
 
     def frame(self, t):
         w, h = self.size
@@ -505,9 +525,7 @@ class InfoPreview:
             img = self.r.apply(bg, t)
         else:
             img = self.r.render(t)
-        if self.geo is not None:
-            img = np.frombuffer(self.geo.masked(np.ascontiguousarray(img).tobytes()), np.uint8).reshape(img.shape)
-        elif self.cube:
+        if self.cube:
             idx = core.cube_face_index()
             gap = np.full((64, 3, 3), 40, np.uint8)
             img = np.concatenate([img[idx["left"]], gap, img[idx["right"]], gap, gap, img[idx["top"]]], 1)
@@ -905,15 +923,7 @@ class Handler(BaseHTTPRequestHandler):
     def api_info_preview(self, q):
         d = self._json_body()
         cube = d.get("layout") == "triumvirate"
-        if cube:
-            r = core.normalize_receiver({"layout": "triumvirate", "tri_panels": d.get("tri_panels"),
-                                         "tri_pitch": d.get("tri_pitch"), "tri_mapping": d.get("tri_mapping"),
-                                         "tri_row": d.get("tri_row")})
-            size = core.canvas_size(r)
-            if r["tri_row"]:
-                cube = core.get_geometry(r)
-        else:
-            size = core.parse_size(d.get("size") or "64x32")
+        size = core.TRI_CANVAS if cube else core.parse_size(d.get("size") or "64x32")
         gen = InfoPreview(resolve_calendars(d.get("info") or {}), size, cube, d.get("mode") == "strip")
         sid = PREVIEWS.create(None, None, size, gen=gen)
         self._send(200, {"id": sid})
@@ -957,10 +967,8 @@ class Handler(BaseHTTPRequestHandler):
         d = self._json_body()
         mapper = None
         if d.get("layout") == "triumvirate":
-            r = core.normalize_receiver({"layout": "triumvirate", "tri_panels": d.get("tri_panels"),
-                                         "tri_pitch": d.get("tri_pitch"), "tri_mapping": d.get("tri_mapping"),
-                                         "tri_row": d.get("tri_row")})
-            size, mapper = core.canvas_size(r), core.get_mapper(r)
+            r = core.normalize_receiver({"layout": "triumvirate", "tri_panels": d.get("tri_panels")})
+            size, mapper = core.TRI_CANVAS, core.get_mapper(r)
         else:
             size = core.parse_size(d.get("size") or "128x128")
         sid = PREVIEWS.create(d.get("animation") or "plasma.py", d.get("params") or {}, size, mapper)

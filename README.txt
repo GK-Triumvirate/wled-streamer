@@ -224,30 +224,6 @@ device, so a reboot brings back your own effects):
 "Test" also reads MoonLight's layout and fills in the matrix size, and warns
 if the stream layer is set up for the other kind of layout.
 
-A row of cubes as one canvas
-  Put several cubes side by side, corners facing you, and stream to them as
-  one display: edit the left-most cube's receiver and use "Cubes in a row…"
-  (desktop) or "More cubes in a row" (phone page) to add the others, left to
-  right, each with its IP, device (WLED or MoonLight), panels (P2 or P2.5),
-  wiring, and the space between it and the cube to its left (mm, measured
-  from the front). Cubes you already have as receivers can be picked from
-  "add one of your cubes" - their IP, device, panels and wiring are copied
-  over, so only the spacing is left to set.
-  Cubes running WLED with a ledmap (set up as a 128x128 "Plain matrix", or as
-  a cube with "Folded by: the device") join a row too: they're sent their own
-  128x128 hexagon picture and their ledmap does the folding. 128x128 matrix
-  receivers are listed under "add one of your cubes" as such cubes. P2 and
-  P2.5 cubes can be mixed; set each one's panels.
-  Content is drawn on one wide canvas laid out the way you see the row: each
-  cube is its hexagon, at its real size and spacing, bottoms lined up. Each
-  LED shows the canvas pixel where it really sits, so video, animations and
-  scrolling text travel from cube to cube; whatever falls in the gaps between
-  cubes isn't shown. Every frame goes to all cubes back to back, so they stay
-  in step. The clock / weather screen and the ticker strip run around the
-  side faces of all the cubes ("Wide across both sides"); other face choices
-  repeat on every cube. MoonLight cubes each need the stream layer ("Set up
-  MoonLight layer" next to each cube); the layer names are shared.
-
 
 Desktop app setup
 -----------------
