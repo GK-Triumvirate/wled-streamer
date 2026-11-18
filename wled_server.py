@@ -620,6 +620,67 @@ def media_list():
     return out
 
 
+MAX_LIST = 1000
+_thumbs = {}                                  # (path, mtime) -> png, small cache for folder browsing
+
+
+def browse(folder="", file=""):
+    """A folder's GIFs / videos / pictures and subfolders, for picking one file to stream.
+    Only the uploads folder and approved folders (and folders inside them) can be listed."""
+    roots = approved_roots()
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    if not folder and file and os.path.isabs(file):
+        folder = os.path.dirname(file)
+    folder = (folder or MEDIA_DIR).strip().strip('"')
+    if not core.path_allowed(folder) or not os.path.isdir(folder):
+        folder = MEDIA_DIR
+    folder = os.path.realpath(folder)
+    real_roots = [os.path.realpath(r) for r in roots]
+    parent = os.path.dirname(folder)
+    up = parent if (os.path.normcase(folder) not in {os.path.normcase(r) for r in real_roots}
+                    and core.path_allowed(parent)) else ""
+    folders, files = [], []
+    try:
+        entries = sorted(os.scandir(folder), key=lambda e: e.name.lower())
+    except OSError:
+        entries = []
+    for e in entries:
+        if e.name.startswith("."):
+            continue
+        try:
+            if e.is_dir():
+                folders.append({"name": e.name, "path": e.path})
+            elif e.is_file():
+                ext = os.path.splitext(e.name)[1].lower()
+                if ext in core.IMAGE_EXTS | core.VIDEO_EXTS and not e.name.endswith(".part"):
+                    files.append({"name": e.name, "path": e.path,
+                                  "kind": "video" if ext in core.VIDEO_EXTS else "image"})
+        except OSError:
+            pass
+    root = next((r for r in real_roots if os.path.normcase(folder) == os.path.normcase(r)
+                 or os.path.normcase(folder).startswith(os.path.normcase(r).rstrip("\\/") + os.sep)), real_roots[0])
+    return {"dir": folder, "up": up, "root": root, "uploads": os.path.normcase(folder) == os.path.normcase(os.path.realpath(MEDIA_DIR)),
+            "roots": [{"path": r, "label": "Uploaded files" if i == 0 else r} for i, r in enumerate(real_roots)],
+            "folders": folders[:MAX_LIST], "files": files[:MAX_LIST],
+            "more": max(0, len(files) - MAX_LIST)}
+
+
+def path_thumb(path):
+    if not path or not core.path_allowed(path) or not os.path.isfile(path):
+        return None
+    key = (path, os.path.getmtime(path))
+    if key not in _thumbs:
+        if len(_thumbs) > 600:
+            _thumbs.clear()
+        try:
+            src = core.open_source(path, (96, 96), "contain")
+            data, _ = next(iter(src))
+            _thumbs[key] = png_of(data, (96, 96), 96)
+        except Exception:
+            _thumbs[key] = None
+    return _thumbs[key]
+
+
 def media_thumb(name):
     p = os.path.join(MEDIA_DIR, os.path.basename(name))
     if not os.path.isfile(p):
@@ -918,6 +979,16 @@ class Handler(BaseHTTPRequestHandler):
     def api_media(self, q):
         self._send(200, media_list())
 
+    def api_browse(self, q):
+        self._send(200, browse((q.get("dir") or [""])[0], (q.get("file") or [""])[0]))
+
+    def api_thumb(self, q):
+        png = path_thumb((q.get("path") or [""])[0])
+        if png is None:
+            self._send(404, {"error": "no preview"})
+        else:
+            self._send(200, png, "image/png", {"Cache-Control": "max-age=300"})
+
     def api_media_upload(self, q):
         name = os.path.basename((q.get("name") or [""])[0])
         name = SAFE_NAME.sub("_", name).strip(" .")
@@ -990,6 +1061,8 @@ ROUTES = [
     (r"/api/preview/([0-9a-f]+)\.png", "GET", Handler.api_preview_frame),
     (r"/api/preview/([0-9a-f]+)", "DELETE", Handler.api_preview_drop),
     (r"/api/media", "GET", Handler.api_media),
+    (r"/api/browse", "GET", Handler.api_browse),
+    (r"/api/thumb\.png", "GET", Handler.api_thumb),
     (r"/api/media", "POST", Handler.api_media_upload),
     (r"/api/media/([^/]+)/thumb\.png", "GET", Handler.api_media_thumb),
     (r"/api/media/([^/]+)", "DELETE", Handler.api_media_delete),

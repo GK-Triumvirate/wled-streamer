@@ -44,7 +44,9 @@ and run the same installer - it uses Python and installs Pillow + OpenCV.
 On the phone page you can add/edit receivers, start/stop them (or all), see a
 live preview of what each panel shows, change brightness, pick animations and
 tweak their settings with a live preview, upload GIFs/videos from the phone,
-and set schedules. Schedules use the SERVER's clock and time zone.
+and set schedules. For "GIF / video", "Pick from" also lists the folders
+approved in allowed_folders.txt (see Folder playlist below): open one, go
+into its subfolders and tap a single GIF or video to stream. Schedules use the SERVER's clock and time zone.
 
 Security: anyone on your network can open the page unless you use -Password.
 Don't port-forward it to the internet; for access away from home use a VPN

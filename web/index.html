@@ -220,8 +220,15 @@
 
       <div id="fileBox">
         <div id="mediaPick">
+        <label class="f" for="fBrowseRoot">Pick from</label>
+        <select class="in" id="fBrowseRoot"></select>
+        <div class="row" style="margin-top:8px;flex-wrap:nowrap">
+          <button class="btn" id="browseUp" aria-label="Up one folder">⬆ Up</button>
+          <span class="note" id="browsePath" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left"></span>
+        </div>
+        <div class="chips" id="browseFolders" style="margin-top:8px"></div>
         <div class="media" id="mediaGrid"></div>
-        <div class="row" style="margin-top:10px">
+        <div class="row" id="uploadRow" style="margin-top:10px">
           <label class="btn" for="upload">⬆ Upload GIF or video</label>
           <input type="file" id="upload" accept="image/gif,image/*,video/*" hidden>
         </div>
@@ -704,19 +711,39 @@ $("testBtn").onclick = async () => {
   } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
 };
 
-// media
-async function loadMedia() {
-  media = await api("GET", "/api/media").catch(() => []);
+// media: browse the uploads folder and approved folders, pick one file
+let browseDir = "";
+const samePath = (a, b) => (a || "").replace(/\\/g, "/").toLowerCase() === (b || "").replace(/\\/g, "/").toLowerCase();
+async function loadMedia(dir) {
+  let res;
+  try {
+    const q = dir ? "dir=" + encodeURIComponent(dir) : "file=" + encodeURIComponent(ed.file || "");
+    res = await api("GET", "/api/browse?" + q);
+  } catch (e) { $("mediaGrid").innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
+  browseDir = res.dir;
+  const sel = $("fBrowseRoot");
+  sel.innerHTML = res.roots.map(r => `<option value="${esc(r.path)}">${esc(r.label)}</option>`).join("");
+  sel.value = res.root;
+  $("browsePath").textContent = res.uploads ? "" : res.dir;
+  $("browseUp").hidden = !res.up; $("browseUp").onclick = () => loadMedia(res.up);
+  $("uploadRow").hidden = !res.uploads;
+  const fb = $("browseFolders"); fb.innerHTML = "";
+  res.folders.forEach(f => {
+    const b = document.createElement("button"); b.className = "chip"; b.textContent = "📁 " + f.name;
+    b.onclick = () => loadMedia(f.path);
+    fb.appendChild(b);
+  });
   const g = $("mediaGrid"); g.innerHTML = "";
-  if (!media.length) g.innerHTML = `<div class="note">No files yet – upload a GIF or video from this phone.</div>`;
-  const cur = (ed.file || "").split(/[\\/]/).pop();
-  media.forEach(m => {
-    const b = document.createElement("button"); b.className = m.name === cur ? "on" : "";
-    b.innerHTML = `<img loading="lazy" src="/api/media/${encodeURIComponent(m.name)}/thumb.png" alt=""><span>${esc(m.name)}</span>`;
-    b.onclick = () => { ed.file = m.name; [...g.children].forEach(x => x.classList.remove("on")); b.classList.add("on"); };
+  if (!res.files.length) g.innerHTML = `<div class="note">${res.uploads ? "No files yet – upload a GIF or video from this phone." : "No GIFs, videos or pictures in this folder."}</div>`;
+  res.files.forEach(m => {
+    const b = document.createElement("button"); b.className = samePath(m.path, ed.file) ? "on" : "";
+    b.innerHTML = `<img loading="lazy" src="/api/thumb.png?path=${encodeURIComponent(m.path)}" alt=""><span>${esc(m.name)}</span>`;
+    b.onclick = () => { ed.file = m.path; [...g.children].forEach(x => x.classList.remove("on")); b.classList.add("on"); };
     g.appendChild(b);
   });
+  if (res.more) g.insertAdjacentHTML("beforeend", `<div class="note">…and ${res.more} more (showing the first 1000).</div>`);
 }
+$("fBrowseRoot").onchange = () => loadMedia($("fBrowseRoot").value);
 $("upload").onchange = () => {
   const f = $("upload").files[0]; if (!f) return;
   const p = $("upProg"); p.hidden = false; p.value = 0;
@@ -727,7 +754,7 @@ $("upload").onchange = () => {
     p.hidden = true; $("upload").value = "";
     let d = {}; try { d = JSON.parse(x.responseText); } catch (e) {}
     if (x.status !== 200) { toast(d.error || "Upload failed", 1); return; }
-    ed.file = d.name; await loadMedia(); toast("Uploaded " + d.name);
+    ed.file = d.path; await loadMedia(browseDir); toast("Uploaded " + d.name);
   };
   x.onerror = () => { p.hidden = true; toast("Upload failed", 1); };
   x.send(f);
