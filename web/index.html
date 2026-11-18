@@ -157,6 +157,16 @@
         <div class="note">Pictures are drawn on a 128×128 canvas and folded onto the cube's three faces.
           Set which face each panel in the chain is, and how it's turned.</div>
         <div id="triRows"></div>
+        <label class="f" for="fPitch">Panels</label>
+        <select class="in" id="fPitch">
+          <option value="2">P2 (128 mm faces)</option>
+          <option value="2.5">P2.5 (160 mm faces)</option>
+        </select>
+        <label class="f">More cubes in a row</label>
+        <div class="note">Cubes side by side, corners facing you, left to right (this cube is the left-most).
+          They share one wide canvas laid out where each LED really is, so content flows from cube to cube.</div>
+        <div id="rowCubes"></div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="addCubeBtn">+ Add a cube to the right</button></div>
       </div>
       <div id="mlBox" hidden>
         <label class="f" for="fMlStream">Stream layer (holds Network Receive)</label>
@@ -176,7 +186,6 @@
         <button data-v="animation">Animation</button>
         <button data-v="youtube">YouTube</button>
         <button data-v="info">Clock &amp; info</button>
-        <button data-v="bluesky">Bluesky</button>
         <button data-v="folder">Folder</button>
       </div>
 
@@ -199,22 +208,6 @@
       <div id="infoNote" class="note" hidden>Clock, date, weather, calendar, scores and stocks laid out for this
         panel - set them up with the card below.</div>
 
-      <div id="bskyBox" hidden>
-        <label class="f" for="fBsky">Bluesky account</label>
-        <div class="row" style="flex-wrap:nowrap">
-          <input class="in" id="fBsky" placeholder="weratedogs.com" autocapitalize="off" autocorrect="off">
-          <button class="btn" id="bskyCheck">Check</button>
-        </div>
-        <div class="grid2">
-          <div><label class="f" for="fBskyN">Latest posts</label><input class="in" id="fBskyN" type="number" min="1" max="20"></div>
-          <div><label class="f" for="fBskyS">Seconds per photo</label><input class="in" id="fBskyS" type="number" min="3" max="120"></div>
-        </div>
-        <div class="switch"><span>Only today's posts (when there are any)</span><input type="checkbox" id="fBskyToday"></div>
-        <div class="switch"><span>Captions</span><input type="checkbox" id="fBskyCap"></div>
-        <div class="switch"><span>Play videos</span><input type="checkbox" id="fBskyVid"></div>
-        <div class="note" id="bskyNote">Any public Bluesky account - WeRateDogs is weratedogs.com. Checked for new posts every 5 minutes.</div>
-      </div>
-
       <div id="ytBox" hidden>
         <label class="f" for="fYt">YouTube link (video or live stream)</label>
         <input class="in" id="fYt" type="url" placeholder="https://www.youtube.com/watch?v=…" autocapitalize="off" autocorrect="off">
@@ -227,8 +220,15 @@
 
       <div id="fileBox">
         <div id="mediaPick">
+        <label class="f" for="fBrowseRoot">Pick from</label>
+        <select class="in" id="fBrowseRoot"></select>
+        <div class="row" style="margin-top:8px;flex-wrap:nowrap">
+          <button class="btn" id="browseUp" aria-label="Up one folder">⬆ Up</button>
+          <span class="note" id="browsePath" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left"></span>
+        </div>
+        <div class="chips" id="browseFolders" style="margin-top:8px"></div>
         <div class="media" id="mediaGrid"></div>
-        <div class="row" style="margin-top:10px">
+        <div class="row" id="uploadRow" style="margin-top:10px">
           <label class="btn" for="upload">⬆ Upload GIF or video</label>
           <input type="file" id="upload" accept="image/gif,image/*,video/*" hidden>
         </div>
@@ -367,9 +367,6 @@
     <div class="sec"><h3>Strip over other content</h3>
       <div class="seg" id="ipOverlay"><button data-v="none">Off</button><button data-v="top">Top</button><button data-v="bottom">Bottom</button></div>
       <div class="note">The strip shows what's ticked under Screen: clock, temperature, next event, scores and stocks.</div>
-      <label class="f" for="ipAlert">New Bluesky posts from</label>
-      <input class="in" id="ipAlert" placeholder="weratedogs.com" autocapitalize="off" autocorrect="off">
-      <div class="note">A post from the last 3 hours scrolls by in the strip. Leave empty for none.</div>
     </div>
     <div class="sec" id="ipCubeSec"><h3>Cube faces</h3>
       <label class="f" for="ipCubeL">Left face</label><select class="in" id="ipCubeL"></select>
@@ -450,7 +447,7 @@ function renderList() {
     if (L.children[i] !== c) L.insertBefore(c, L.children[i]);
     c.querySelector(".nm").textContent = r.name;
     const st = c.querySelector(".st"); st.textContent = r.status.text; st.className = "pill st " + r.status.state;
-    c.querySelector(".meta").innerHTML = `${esc(r.host)} · ${r.layout === "triumvirate" ? "cube" : esc(r.size)}${r.device === "moonlight" ? " · MoonLight" : ""} · ${esc(r.content)}` +
+    c.querySelector(".meta").innerHTML = `${esc(r.host)} · ${r.layout === "triumvirate" ? ((r.tri_row || []).length ? `row of ${r.tri_row.length + 1} cubes` : "cube") : esc(r.size)}${r.device === "moonlight" ? " · MoonLight" : ""} · ${esc(r.content)}` +
       (r.schedule_enabled ? `<br>⏰ ${esc(r.schedule_text)}` : "");
     const running = r.status.running ?? (r.status.state === "streaming");
     const tog = c.querySelector(".tog");
@@ -499,8 +496,8 @@ function pollFrames() {
 const DEFAULTS = { name: "", host: "", file: "", size: "128x128", fit: "contain", brightness: 100, stop_action: "effects",
   schedule_enabled: false, on_time: "18:00", off_time: "23:00", days: [true, true, true, true, true, true, true],
   stream_on_launch: false, source: "animation", animation: "plasma.py", anim_params: {}, anim_fps: 30,
-  device: "wled", layout: "matrix", tri_panels: [[1, 3], [0, 0], [2, 2]], ml_stream_layer: "Stream", ml_effects_layer: "Layer",
-  info: {}, folder: "", folder_minutes: 5, folder_order: "order", folder_subfolders: false, bsky_handle: "", bsky_count: 5, bsky_seconds: 10, bsky_today: true, bsky_captions: true, bsky_videos: true };
+  device: "wled", layout: "matrix", tri_panels: [[1, 3], [0, 0], [2, 2]], tri_pitch: "2", tri_row: [], ml_stream_layer: "Stream", ml_effects_layer: "Layer",
+  info: {}, folder: "", folder_minutes: 5, folder_order: "order", folder_subfolders: false };
 const FACES = ["Top", "Left", "Right"], ROTS = ["0°", "90°", "180°", "270°"];
 
 async function openEditor(id) {
@@ -521,12 +518,11 @@ async function openEditor(id) {
   for (const k in DEFAULTS) if (ed[k] === undefined) ed[k] = JSON.parse(JSON.stringify(DEFAULTS[k]));
   $("fLayout").value = ed.layout; $("fMlStream").value = ed.ml_stream_layer; $("fMlEffects").value = ed.ml_effects_layer;
   $("mlNote").textContent = ""; $("mlLayers").innerHTML = "";
-  layoutPicked = !!r; renderTri(); showDevice();
+  if (!ed.tri_row) ed.tri_row = [];
+  $("fPitch").value = ed.tri_pitch || "2";
+  layoutPicked = !!r; renderTri(); renderRow(); showDevice();
   $("fFolder").value = ed.folder || ""; $("fFolderMin").value = ed.folder_minutes; setSeg("folderOrder", ed.folder_order);
   $("fFolderSub").checked = ed.folder_subfolders; $("folderNote").className = "note";
-  $("fBsky").value = ed.bsky_handle; $("fBskyN").value = ed.bsky_count; $("fBskyS").value = ed.bsky_seconds;
-  $("fBskyToday").checked = ed.bsky_today; $("fBskyCap").checked = ed.bsky_captions; $("fBskyVid").checked = ed.bsky_videos;
-  $("bskyNote").className = "note";
   await loadInfoOptions(); ed.info = Object.assign({}, infoOpts.defaults, ed.info || {}); infoSummary();
   renderDays();
   $("sheet").classList.add("open"); $("sheet").scrollTop = 0; document.body.style.overflow = "hidden";
@@ -545,11 +541,11 @@ function setSeg(id, v) { [...$(id).children].forEach(b => b.classList.toggle("on
 $("srcSeg").onclick = (e) => { if (!e.target.dataset.v) return; ed.source = e.target.dataset.v; setSeg("srcSeg", ed.source); showSource(); };
 $("stopSeg").onclick = (e) => { if (!e.target.dataset.v) return; ed.stop_action = e.target.dataset.v; setSeg("stopSeg", ed.stop_action); };
 function showSource() {
-  const anim = ed.source === "animation", yt = ed.source === "youtube", info = ed.source === "info", bs = ed.source === "bluesky",
+  const anim = ed.source === "animation", yt = ed.source === "youtube", info = ed.source === "info",
         fo = ed.source === "folder";
   $("fileBox").hidden = anim || info; $("animBox").hidden = !anim;
-  $("ytBox").hidden = !yt; $("mediaPick").hidden = yt || bs || fo; $("folderBox").hidden = !fo;
-  $("bskyBox").hidden = !bs; $("infoNote").hidden = !info;
+  $("ytBox").hidden = !yt; $("mediaPick").hidden = yt || fo; $("folderBox").hidden = !fo;
+  $("infoNote").hidden = !info;
   if (anim) { renderParams(); restartPreview(); } else stopPreview();
 }
 $("ytCheck").onclick = async () => {
@@ -608,6 +604,60 @@ function renderTri() {
     box.appendChild(row);
   });
 }
+const prevIfAnim = (d) => { if (ed.source === "animation") restartPreview(d); };
+$("fPitch").onchange = () => { ed.tri_pitch = $("fPitch").value; prevIfAnim(300); };
+$("addCubeBtn").onclick = () => {
+  if (ed.tri_row.length >= 7) { toast("Up to 8 cubes in a row.", 1); return; }
+  const prev = ed.tri_row.length ? ed.tri_row[ed.tri_row.length - 1] : { device: ed.device, pitch: ed.tri_pitch, tri_panels: ed.tri_panels };
+  ed.tri_row.push({ host: "", device: prev.device, pitch: prev.pitch || "2", gap_mm: 0,
+                    tri_panels: JSON.parse(JSON.stringify(prev.tri_panels)) });
+  renderRow(); prevIfAnim(300);
+};
+function renderRow() {
+  const box = $("rowCubes"); box.innerHTML = "";
+  const opts = (list, v) => list.map(([val, t]) => `<option value="${val}"${String(val) === String(v) ? " selected" : ""}>${t}</option>`).join("");
+  ed.tri_row.forEach((c, i) => {
+    const d = document.createElement("div");
+    d.style.cssText = "margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px";
+    d.innerHTML = `<div class="row" style="justify-content:space-between"><b>Cube ${i + 2}</b>` +
+      `<button class="btn rm" aria-label="Remove cube ${i + 2}">Remove</button></div>` +
+      `<label class="f">IP address</label><input class="in ch" value="${esc(c.host)}" placeholder="192.168.1.51" autocapitalize="off" autocorrect="off">` +
+      `<div class="row" style="margin-top:8px;flex-wrap:nowrap">` +
+      `<select class="in cd" aria-label="Cube ${i + 2} device">${opts([["wled", "WLED"], ["moonlight", "MoonLight"]], c.device)}</select>` +
+      `<select class="in cp" aria-label="Cube ${i + 2} panels">${opts([["2", "P2"], ["2.5", "P2.5"]], c.pitch)}</select></div>` +
+      `<label class="f">Space from the cube to its left (mm, seen from the front)</label>` +
+      `<input class="in cg" type="number" min="0" step="1" inputmode="decimal" value="${c.gap_mm || 0}">` +
+      `<details style="margin-top:8px"><summary style="color:var(--dim);font-size:14px">Panel wiring</summary><div class="cw"></div></details>` +
+      `<div class="row" style="margin-top:8px"><button class="btn cml"${c.device === "moonlight" ? "" : " hidden"}>Set up MoonLight layer</button></div>` +
+      `<div class="note cn"></div>`;
+    d.querySelector(".rm").onclick = () => { ed.tri_row.splice(i, 1); renderRow(); prevIfAnim(300); };
+    d.querySelector(".ch").oninput = (e) => { c.host = e.target.value.trim(); };
+    d.querySelector(".cd").onchange = (e) => { c.device = e.target.value; d.querySelector(".cml").hidden = c.device !== "moonlight"; };
+    d.querySelector(".cp").onchange = (e) => { c.pitch = e.target.value; prevIfAnim(300); };
+    d.querySelector(".cg").onchange = (e) => { c.gap_mm = Math.max(0, +e.target.value || 0); prevIfAnim(300); };
+    const cw = d.querySelector(".cw");
+    c.tri_panels.forEach((p, j) => {
+      const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "8px"; row.style.flexWrap = "nowrap";
+      row.innerHTML = `<span style="min-width:62px;color:var(--dim);font-size:14px">Panel ${j + 1}</span>` +
+        `<select class="in tf">${opts(FACES.map((t, k) => [k, t]), p[0])}</select>` +
+        `<select class="in tr">${opts(ROTS.map((t, k) => [k, t]), p[1])}</select>`;
+      row.querySelector(".tf").onchange = (e) => { p[0] = +e.target.value; prevIfAnim(300); };
+      row.querySelector(".tr").onchange = (e) => { p[1] = +e.target.value; prevIfAnim(300); };
+      cw.appendChild(row);
+    });
+    d.querySelector(".cml").onclick = async () => {
+      const layer = $("fMlStream").value.trim(), n = d.querySelector(".cn");
+      if (!c.host || !layer) { toast("Enter this cube's IP address and the stream layer name first.", 1); return; }
+      if (!confirm(`Create or fix the “${layer}” layer on ${c.host}?`)) return;
+      n.className = "note"; n.textContent = "Setting up…";
+      try {
+        const r = await api("POST", "/api/moonlight_setup", { host: c.host, layer, layout: "triumvirate" });
+        n.className = r.ok ? "note ok" : "note bad"; n.textContent = r.ok ? `✓ “${layer}” is ready on ${c.host}.` : "✗ " + r.error;
+      } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
+    };
+    box.appendChild(d);
+  });
+}
 function mlCheck(r) {
   // which layers there are, and whether the stream layer is ready for this layout
   const stream = $("fMlStream").value.trim() || "Stream";
@@ -661,19 +711,39 @@ $("testBtn").onclick = async () => {
   } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
 };
 
-// media
-async function loadMedia() {
-  media = await api("GET", "/api/media").catch(() => []);
+// media: browse the uploads folder and approved folders, pick one file
+let browseDir = "";
+const samePath = (a, b) => (a || "").replace(/\\/g, "/").toLowerCase() === (b || "").replace(/\\/g, "/").toLowerCase();
+async function loadMedia(dir) {
+  let res;
+  try {
+    const q = dir ? "dir=" + encodeURIComponent(dir) : "file=" + encodeURIComponent(ed.file || "");
+    res = await api("GET", "/api/browse?" + q);
+  } catch (e) { $("mediaGrid").innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
+  browseDir = res.dir;
+  const sel = $("fBrowseRoot");
+  sel.innerHTML = res.roots.map(r => `<option value="${esc(r.path)}">${esc(r.label)}</option>`).join("");
+  sel.value = res.root;
+  $("browsePath").textContent = res.uploads ? "" : res.dir;
+  $("browseUp").hidden = !res.up; $("browseUp").onclick = () => loadMedia(res.up);
+  $("uploadRow").hidden = !res.uploads;
+  const fb = $("browseFolders"); fb.innerHTML = "";
+  res.folders.forEach(f => {
+    const b = document.createElement("button"); b.className = "chip"; b.textContent = "📁 " + f.name;
+    b.onclick = () => loadMedia(f.path);
+    fb.appendChild(b);
+  });
   const g = $("mediaGrid"); g.innerHTML = "";
-  if (!media.length) g.innerHTML = `<div class="note">No files yet – upload a GIF or video from this phone.</div>`;
-  const cur = (ed.file || "").split(/[\\/]/).pop();
-  media.forEach(m => {
-    const b = document.createElement("button"); b.className = m.name === cur ? "on" : "";
-    b.innerHTML = `<img loading="lazy" src="/api/media/${encodeURIComponent(m.name)}/thumb.png" alt=""><span>${esc(m.name)}</span>`;
-    b.onclick = () => { ed.file = m.name; [...g.children].forEach(x => x.classList.remove("on")); b.classList.add("on"); };
+  if (!res.files.length) g.innerHTML = `<div class="note">${res.uploads ? "No files yet – upload a GIF or video from this phone." : "No GIFs, videos or pictures in this folder."}</div>`;
+  res.files.forEach(m => {
+    const b = document.createElement("button"); b.className = samePath(m.path, ed.file) ? "on" : "";
+    b.innerHTML = `<img loading="lazy" src="/api/thumb.png?path=${encodeURIComponent(m.path)}" alt=""><span>${esc(m.name)}</span>`;
+    b.onclick = () => { ed.file = m.path; [...g.children].forEach(x => x.classList.remove("on")); b.classList.add("on"); };
     g.appendChild(b);
   });
+  if (res.more) g.insertAdjacentHTML("beforeend", `<div class="note">…and ${res.more} more (showing the first 1000).</div>`);
 }
+$("fBrowseRoot").onchange = () => loadMedia($("fBrowseRoot").value);
 $("upload").onchange = () => {
   const f = $("upload").files[0]; if (!f) return;
   const p = $("upProg"); p.hidden = false; p.value = 0;
@@ -684,7 +754,7 @@ $("upload").onchange = () => {
     p.hidden = true; $("upload").value = "";
     let d = {}; try { d = JSON.parse(x.responseText); } catch (e) {}
     if (x.status !== 200) { toast(d.error || "Upload failed", 1); return; }
-    ed.file = d.name; await loadMedia(); toast("Uploaded " + d.name);
+    ed.file = d.path; await loadMedia(browseDir); toast("Uploaded " + d.name);
   };
   x.onerror = () => { p.hidden = true; toast("Upload failed", 1); };
   x.send(f);
@@ -759,7 +829,8 @@ function restartPreview(delay) {
     stopPreview();
     try {
       const r = await api("POST", "/api/preview", { animation: ed.animation, params: curParams(), size: $("fSize").value || "128x128",
-                                                    layout: ed.layout, tri_panels: ed.tri_panels });
+                                                    layout: ed.layout, tri_panels: ed.tri_panels,
+                                                    tri_pitch: ed.tri_pitch, tri_row: ed.tri_row });
       previewSid = r.id; tickPreview(r.id);
     } catch (e) { $("animAbout").textContent = "Preview: " + e.message; }
   }, delay || 0);
@@ -784,18 +855,6 @@ $("folderCheck").onclick = async () => {
       ($("fFolderSub").checked ? "." : " (try Include subfolders)."); return; }
     n.className = "note ok"; n.textContent = `✓ ${r.count} file${r.count > 1 ? "s" : ""} to rotate (${r.gifs} GIF${r.gifs === 1 ? "" : "s"}) - ` +
       r.first.join(", ") + (r.count > r.first.length ? ", …" : "");
-  } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
-};
-
-// Bluesky
-$("bskyCheck").onclick = async () => {
-  const n = $("bskyNote"); n.className = "note"; n.textContent = "Looking up the account…";
-  try {
-    const r = await api("POST", "/api/bluesky/check", { handle: $("fBsky").value });
-    if (!r.ok) { n.className = "note bad"; n.textContent = "✗ " + r.error; return; }
-    $("fBsky").value = r.handle;
-    n.className = "note ok"; n.textContent = `✓ ${r.name}: ${r.posts} recent posts with photos or videos, ${r.today} today.` +
-      (r.latest ? ` Latest: ${r.latest}` : "");
   } catch (e) { n.className = "note bad"; n.textContent = "✗ " + e.message; }
 };
 
@@ -839,7 +898,6 @@ function openInfo() {
   chipSet("ipSports", o.sports.map(x => [x.key, x.name]), k => sp.has(k), (k, v) => { v ? sp.add(k) : sp.delete(k); inf.sports = o.sports.map(x => x.key).filter(x => sp.has(x)).join(","); });
   $("ipTeams").value = inf.sports_teams; $("ipUpcoming").checked = inf.sports_upcoming; $("ipFinals").checked = inf.sports_finals;
   segVal("ipOverlay", inf.overlay);
-  $("ipAlert").value = inf.bsky_alert;
   $("ipCubeSec").hidden = !cube;
   const opts = (skipWide) => Object.entries(o.cube).filter(([k]) => !(skipWide && k === "wide")).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
   $("ipCubeL").innerHTML = opts(false); $("ipCubeR").innerHTML = opts(true); $("ipCubeT").innerHTML = opts(true);
@@ -847,7 +905,7 @@ function openInfo() {
   $("ipCubeR").disabled = inf.cube_left === "wide";
   document.querySelectorAll("[id^=ipNote-]").forEach(n => n.className = "note");
   ipMode = ed.source === "info" || inf.overlay === "none" ? "screen" : "strip"; segVal("ipMode", ipMode);
-  $("ipCap").textContent = cube ? "Cube faces, unfolded: left | right | top" : `Preview at ${$("fSize").value || "128x128"}`;
+  $("ipCap").textContent = cube && (ed.tri_row || []).length ? "The row of cubes, as seen from the front" : cube ? "Cube faces, unfolded: left | right | top" : `Preview at ${$("fSize").value || "128x128"}`;
   $("infoSheet").classList.add("open"); $("infoSheet").scrollTop = 0;
   ipPreview();
 }
@@ -857,7 +915,6 @@ function readInfo() {
   inf.stocks = $("ipStocks").value; inf.movers_count = Math.max(1, Math.min(15, +$("ipMoversN").value || 5));
   inf.speed = +$("ipSpeed").value || 20; inf.calendars = $("ipCals").value;
   inf.sports_teams = $("ipTeams").value; inf.sports_upcoming = $("ipUpcoming").checked; inf.sports_finals = $("ipFinals").checked;
-  inf.bsky_alert = $("ipAlert").value.trim().replace(/^@/, "");
   inf.cube_left = $("ipCubeL").value; inf.cube_right = $("ipCubeR").value; inf.cube_top = $("ipCubeT").value;
   inf.cube_top_rot = +$("ipCubeRot").value; $("ipCubeR").disabled = inf.cube_left === "wide";
   return inf;
@@ -877,7 +934,8 @@ async function ipPreview() {
   ipStop();
   try {
     const r = await api("POST", "/api/info/preview", { info: readInfo(), size: $("fSize").value || "128x128",
-                                                       layout: $("fLayout").value, mode: ipMode });
+                                                       layout: $("fLayout").value, mode: ipMode, tri_panels: ed.tri_panels,
+                                                       tri_pitch: ed.tri_pitch, tri_row: ed.tri_row });
     ipSid = r.id; ipTick(r.id);
   } catch (e) { $("ipCap").textContent = "Preview: " + e.message; }
 }
@@ -911,6 +969,10 @@ function collect() {
   if (!ed.host) throw new Error("Enter the receiver's IP address.");
   if (ed.layout === "triumvirate" && new Set(ed.tri_panels.map(p => p[0])).size !== 3)
     throw new Error("Each cube panel needs a different face (top, left, right).");
+  if (ed.layout === "triumvirate") ed.tri_row.forEach((c, i) => {
+    if (!c.host) throw new Error(`Enter the IP address of cube ${i + 2}, or remove it.`);
+    if (new Set(c.tri_panels.map(p => p[0])).size !== 3) throw new Error(`Cube ${i + 2}: each panel needs a different face.`);
+  });
   if (ed.device === "moonlight" && !ed.ml_stream_layer) throw new Error("Enter the MoonLight stream layer name (e.g. Stream).");
   if (ed.device === "moonlight" && ed.ml_effects_layer === ed.ml_stream_layer)
     throw new Error("The effects layer must be a different layer from the stream layer.");
@@ -919,10 +981,6 @@ function collect() {
   ed.folder_minutes = +$("fFolderMin").value || 5;
   if (ed.source === "folder" && !(ed.folder_minutes >= 0.1 && ed.folder_minutes <= 1440))
     throw new Error("Change every: enter minutes between 0.1 and 1440.");
-  ed.bsky_handle = $("fBsky").value.trim().replace(/^@/, ""); ed.bsky_count = Math.max(1, Math.min(20, +$("fBskyN").value || 5));
-  ed.bsky_seconds = Math.max(3, Math.min(120, +$("fBskyS").value || 10));
-  ed.bsky_today = $("fBskyToday").checked; ed.bsky_captions = $("fBskyCap").checked; ed.bsky_videos = $("fBskyVid").checked;
-  if (ed.source === "bluesky" && !ed.bsky_handle) throw new Error("Enter a Bluesky handle, e.g. weratedogs.com");
   if (ed.source === "file" && !ed.file) throw new Error("Pick or upload a GIF or video.");
   if (ed.source === "youtube" && !/^https?:\/\//.test(ed.youtube_url)) throw new Error("Paste a YouTube link (starting with https://).");
   if (ed.schedule_enabled && !ed.days.some(Boolean)) throw new Error("Tick at least one day for the schedule.");

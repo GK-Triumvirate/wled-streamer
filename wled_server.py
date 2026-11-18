@@ -126,9 +126,9 @@ def resolve_calendars(info):
             lines.append(line)
     return dict(info, calendars="\n".join(lines))
 MAX_UPLOAD = 1024 * 1024 * 1024          # 1 GB
-RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info", "bsky_handle", "bsky_count", "bsky_seconds", "bsky_today",
-                "bsky_captions", "bsky_videos", "size", "fit", "source", "animation", "anim_params", "anim_fps",
-                "device", "layout", "tri_panels", "ml_stream_layer", "ml_effects_layer")
+RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info",
+                "size", "fit", "source", "animation", "anim_params", "anim_fps",
+                "device", "layout", "tri_panels", "tri_pitch", "tri_row", "ml_stream_layer", "ml_effects_layer")
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()\-]+")
 
 
@@ -283,8 +283,9 @@ class Controller:
             if rt.streamer:
                 return None
             try:
-                if not r["host"]:
-                    raise ValueError("No IP address set.")
+                targets = core.stream_targets(r)
+                if not all(h for h, _, _ in targets):
+                    raise ValueError("No IP address set" + (" for every cube." if len(targets) > 1 else "."))
                 size = core.canvas_size(r)
                 mapper = core.get_mapper(r)
                 source = core.open_receiver_source(r, size)
@@ -292,34 +293,25 @@ class Controller:
                 msg = str(err)
                 rt.status = ("Schedule couldn't start: " if from_schedule else "Can't start: ") + msg
                 return msg
-            host = r["host"]
-            moonlight = r["device"] == "moonlight"
             stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
 
-            def turn_on():
+            def turn_on(host, device):
                 try:
-                    # lor 0 = make sure a leftover "live override" doesn't hide the stream
-                    core.wled_post_state(host, {"on": True} if moonlight else {"on": True, "lor": 0})
-                except Exception:
-                    pass
-                if moonlight:
-                    # MoonLight: show the stream layer alone (live only - nothing saved on the device)
-                    try:
-                        core.ml_switch_to_stream(host, stream_layer, effects_layer)
-                    except Exception as err:
-                        rt.status = (f"MoonLight didn't switch layers ({err}) - check the layer names "
-                                     f"“{stream_layer}” / “{effects_layer}” in Edit")
-            threading.Thread(target=turn_on, daemon=True).start()
+                    core.device_turn_on(host, device, stream_layer, effects_layer)
+                except RuntimeError as err:
+                    rt.status = str(err)
+            for host, device, _ in targets:
+                threading.Thread(target=turn_on, args=(host, device), daemon=True).start()
             rt.frame_size = size
             rt.status = "Starting…"
             rt.started_by_schedule = from_schedule
-            rt.streamer = core.Streamer(host, source,
+            rt.streamer = core.Streamer(targets[0][0], source,
                                         get_brightness=lambda r=r: r["brightness"],
                                         on_frame=lambda data, rt=rt: setattr(rt, "latest_frame", data),
                                         on_status=lambda text, rt=rt: (None if text.startswith("Streaming")
                                                                        and rt.status.startswith("MoonLight")
                                                                        else setattr(rt, "status", text)),
-                                        mapper=mapper)
+                                        targets=[(h, m) for h, _, m in targets], preview=mapper)
             rt.streamer.start()
             return None
 
@@ -335,32 +327,19 @@ class Controller:
             rt.started_by_schedule = False
             rt.status = "Stopped"
             rt.latest_frame = None
-            host, turn_off = r["host"], r["stop_action"] == "off"
-            moonlight = r["device"] == "moonlight"
+            turn_off = r["stop_action"] == "off"
+            targets = [(h, d) for h, d, _ in core.stream_targets(r) if h]
             stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
-        if release and host:
+        if release and targets:
             def do_release():
-                streamer.join(timeout=2)
-                if moonlight:
-                    # MoonLight holds the last frame, so switch back to its own effects layer
-                    for _ in range(3):
-                        try:
-                            core.ml_switch_to_effects(host, stream_layer, effects_layer)
-                            if turn_off:
-                                core.wled_post_state(host, {"on": False})
-                            break
-                        except Exception:
-                            time.sleep(1)
-                    return
-                state = {"live": False}
-                if turn_off:
-                    state["on"] = False
-                for _ in range(3):
-                    try:
-                        core.wled_post_state(host, state)
-                        break
-                    except Exception:
-                        time.sleep(1)
+                streamer.join(timeout=2)                    # make sure no frame is still in flight
+                threads = [threading.Thread(target=core.device_release, daemon=True,
+                                            args=(h, d, turn_off, stream_layer, effects_layer))
+                           for h, d in targets]
+                for x in threads:
+                    x.start()
+                for x in threads:
+                    x.join()
             t = threading.Thread(target=do_release, daemon=True)
             t.start()
             self._release_threads = [x for x in self._release_threads if x.is_alive()] + [t]
@@ -510,11 +489,12 @@ class InfoPreview:
     def __init__(self, info, size, cube=False, strip=False):
         info = core.normalize_info(info)
         self.cube, self.strip, self.size = cube, strip, size
+        self.geo = cube if isinstance(cube, core.TriGeometry) else None    # a row of cubes: shown as seen
         if strip:
             info = dict(info, overlay=info["overlay"] if info["overlay"] != "none" else "bottom")
-            self.r = (core.CubeOverlayStrip if cube else core.OverlayStrip)(info, size)
+            self.r = core.CubeOverlayStrip(info, size, self.geo) if cube else core.OverlayStrip(info, size)
         else:
-            self.r = (core.CubeInfoRenderer if cube else core.InfoRenderer)(info, size)
+            self.r = core.CubeInfoRenderer(info, size, self.geo) if cube else core.InfoRenderer(info, size)
 
     def frame(self, t):
         w, h = self.size
@@ -525,7 +505,9 @@ class InfoPreview:
             img = self.r.apply(bg, t)
         else:
             img = self.r.render(t)
-        if self.cube:
+        if self.geo is not None:
+            img = np.frombuffer(self.geo.masked(np.ascontiguousarray(img).tobytes()), np.uint8).reshape(img.shape)
+        elif self.cube:
             idx = core.cube_face_index()
             gap = np.full((64, 3, 3), 40, np.uint8)
             img = np.concatenate([img[idx["left"]], gap, img[idx["right"]], gap, gap, img[idx["top"]]], 1)
@@ -636,6 +618,67 @@ def media_list():
         if os.path.isfile(p) and ext in core.IMAGE_EXTS | core.VIDEO_EXTS:
             out.append({"name": f, "size": os.path.getsize(p), "kind": "video" if ext in core.VIDEO_EXTS else "image"})
     return out
+
+
+MAX_LIST = 1000
+_thumbs = {}                                  # (path, mtime) -> png, small cache for folder browsing
+
+
+def browse(folder="", file=""):
+    """A folder's GIFs / videos / pictures and subfolders, for picking one file to stream.
+    Only the uploads folder and approved folders (and folders inside them) can be listed."""
+    roots = approved_roots()
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    if not folder and file and os.path.isabs(file):
+        folder = os.path.dirname(file)
+    folder = (folder or MEDIA_DIR).strip().strip('"')
+    if not core.path_allowed(folder) or not os.path.isdir(folder):
+        folder = MEDIA_DIR
+    folder = os.path.realpath(folder)
+    real_roots = [os.path.realpath(r) for r in roots]
+    parent = os.path.dirname(folder)
+    up = parent if (os.path.normcase(folder) not in {os.path.normcase(r) for r in real_roots}
+                    and core.path_allowed(parent)) else ""
+    folders, files = [], []
+    try:
+        entries = sorted(os.scandir(folder), key=lambda e: e.name.lower())
+    except OSError:
+        entries = []
+    for e in entries:
+        if e.name.startswith("."):
+            continue
+        try:
+            if e.is_dir():
+                folders.append({"name": e.name, "path": e.path})
+            elif e.is_file():
+                ext = os.path.splitext(e.name)[1].lower()
+                if ext in core.IMAGE_EXTS | core.VIDEO_EXTS and not e.name.endswith(".part"):
+                    files.append({"name": e.name, "path": e.path,
+                                  "kind": "video" if ext in core.VIDEO_EXTS else "image"})
+        except OSError:
+            pass
+    root = next((r for r in real_roots if os.path.normcase(folder) == os.path.normcase(r)
+                 or os.path.normcase(folder).startswith(os.path.normcase(r).rstrip("\\/") + os.sep)), real_roots[0])
+    return {"dir": folder, "up": up, "root": root, "uploads": os.path.normcase(folder) == os.path.normcase(os.path.realpath(MEDIA_DIR)),
+            "roots": [{"path": r, "label": "Uploaded files" if i == 0 else r} for i, r in enumerate(real_roots)],
+            "folders": folders[:MAX_LIST], "files": files[:MAX_LIST],
+            "more": max(0, len(files) - MAX_LIST)}
+
+
+def path_thumb(path):
+    if not path or not core.path_allowed(path) or not os.path.isfile(path):
+        return None
+    key = (path, os.path.getmtime(path))
+    if key not in _thumbs:
+        if len(_thumbs) > 600:
+            _thumbs.clear()
+        try:
+            src = core.open_source(path, (96, 96), "contain")
+            data, _ = next(iter(src))
+            _thumbs[key] = png_of(data, (96, 96), 96)
+        except Exception:
+            _thumbs[key] = None
+    return _thumbs[key]
 
 
 def media_thumb(name):
@@ -862,7 +905,14 @@ class Handler(BaseHTTPRequestHandler):
     def api_info_preview(self, q):
         d = self._json_body()
         cube = d.get("layout") == "triumvirate"
-        size = core.TRI_CANVAS if cube else core.parse_size(d.get("size") or "64x32")
+        if cube:
+            r = core.normalize_receiver({"layout": "triumvirate", "tri_panels": d.get("tri_panels"),
+                                         "tri_pitch": d.get("tri_pitch"), "tri_row": d.get("tri_row")})
+            size = core.canvas_size(r)
+            if r["tri_row"]:
+                cube = core.get_geometry(r)
+        else:
+            size = core.parse_size(d.get("size") or "64x32")
         gen = InfoPreview(resolve_calendars(d.get("info") or {}), size, cube, d.get("mode") == "strip")
         sid = PREVIEWS.create(None, None, size, gen=gen)
         self._send(200, {"id": sid})
@@ -880,24 +930,6 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": bool(files), "folder": folder, "count": len(files),
                          "gifs": sum(1 for f in files if f.lower().endswith(".gif")),
                          "first": [os.path.basename(f) for f in files[:5]]})
-
-    def api_bluesky_check(self, q):
-        import datetime
-        handle = core.clean_handle(self._json_body().get("handle"))
-        if not handle:
-            self._send(200, {"ok": False, "error": "Enter a Bluesky handle, e.g. weratedogs.com"})
-            return
-        try:
-            name, posts = core.fetch_bluesky(handle)
-        except Exception as err:
-            self._send(200, {"ok": False, "error": str(err)})
-            return
-        with core.BLUESKY.lock:
-            core.BLUESKY.data[handle] = (time.time(), name, posts)
-        today = datetime.datetime.now().astimezone().date()
-        n_today = sum(1 for p in posts if p["created"] and p["created"].date() == today)
-        self._send(200, {"ok": True, "handle": handle, "name": name, "posts": len(posts), "today": n_today,
-                         "latest": posts[0]["text"][:120] if posts else ""})
 
     def api_moonlight_setup(self, q):
         """Create/fix the stream layer on a MoonLight device (saved there, left switched off)."""
@@ -924,8 +956,9 @@ class Handler(BaseHTTPRequestHandler):
         d = self._json_body()
         mapper = None
         if d.get("layout") == "triumvirate":
-            r = core.normalize_receiver({"layout": "triumvirate", "tri_panels": d.get("tri_panels")})
-            size, mapper = core.TRI_CANVAS, core.get_mapper(r)
+            r = core.normalize_receiver({"layout": "triumvirate", "tri_panels": d.get("tri_panels"),
+                                         "tri_pitch": d.get("tri_pitch"), "tri_row": d.get("tri_row")})
+            size, mapper = core.canvas_size(r), core.get_mapper(r)
         else:
             size = core.parse_size(d.get("size") or "128x128")
         sid = PREVIEWS.create(d.get("animation") or "plasma.py", d.get("params") or {}, size, mapper)
@@ -945,6 +978,16 @@ class Handler(BaseHTTPRequestHandler):
     # ---- API: media ----
     def api_media(self, q):
         self._send(200, media_list())
+
+    def api_browse(self, q):
+        self._send(200, browse((q.get("dir") or [""])[0], (q.get("file") or [""])[0]))
+
+    def api_thumb(self, q):
+        png = path_thumb((q.get("path") or [""])[0])
+        if png is None:
+            self._send(404, {"error": "no preview"})
+        else:
+            self._send(200, png, "image/png", {"Cache-Control": "max-age=300"})
 
     def api_media_upload(self, q):
         name = os.path.basename((q.get("name") or [""])[0])
@@ -1011,7 +1054,6 @@ ROUTES = [
     (r"/api/info/options", "GET", Handler.api_info_options),
     (r"/api/info/check", "POST", Handler.api_info_check),
     (r"/api/info/preview", "POST", Handler.api_info_preview),
-    (r"/api/bluesky/check", "POST", Handler.api_bluesky_check),
     (r"/api/folder/check", "POST", Handler.api_folder_check),
     (r"/api/youtube/update", "POST", Handler.api_youtube_update),
     (r"/api/animations", "GET", Handler.api_animations),
@@ -1019,6 +1061,8 @@ ROUTES = [
     (r"/api/preview/([0-9a-f]+)\.png", "GET", Handler.api_preview_frame),
     (r"/api/preview/([0-9a-f]+)", "DELETE", Handler.api_preview_drop),
     (r"/api/media", "GET", Handler.api_media),
+    (r"/api/browse", "GET", Handler.api_browse),
+    (r"/api/thumb\.png", "GET", Handler.api_thumb),
     (r"/api/media", "POST", Handler.api_media_upload),
     (r"/api/media/([^/]+)/thumb\.png", "GET", Handler.api_media_thumb),
     (r"/api/media/([^/]+)", "DELETE", Handler.api_media_delete),

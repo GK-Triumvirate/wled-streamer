@@ -59,14 +59,15 @@ RECEIVER_DEFAULTS = {
     "folder": "",                 # folder playlist content (server: empty = uploaded media)
     "folder_minutes": 5.0, "folder_order": "order", "folder_subfolders": False,
     "info": {},                   # clock / weather / stocks settings (see INFO_DEFAULTS)
-    "bsky_handle": "",            # Bluesky feed content (any public account)
-    "bsky_count": 5, "bsky_seconds": 10, "bsky_today": True, "bsky_captions": True, "bsky_videos": True,
     "animation": "plasma.py",
     "anim_params": {},            # {animation file name: {setting: value}}
     "anim_fps": 30,
     "device": "wled",             # "wled" or "moonlight"
     "layout": "matrix",           # "matrix" (plain W x H) or "triumvirate" (LED Triumvirate cube)
     "tri_panels": [[1, 3], [0, 0], [2, 2]],   # per chain panel: [face, rotation]; faces top/left/right
+    "tri_pitch": "2",             # cube panel pitch in mm: "2" (P2, 128 mm faces) or "2.5" (P2.5, 160 mm)
+    "tri_row": [],                # more cubes to the right, corners facing you, streamed as one canvas:
+                                  # [{"host", "device", "tri_panels", "pitch", "gap_mm"}, ...]
     "ml_stream_layer": "Stream",  # MoonLight layer holding Network Receive
     "ml_effects_layer": "Layer",  # MoonLight layer with your own effects, switched off while streaming
 }
@@ -696,7 +697,6 @@ INFO_DEFAULTS = {
     "clock_color": "#ffffff", "date_color": "#7fb2ff", "weather_color": "#ffd25e",
     "overlay": "none",                 # put a strip on top of other content: none / top / bottom
     "ov_clock": True, "ov_weather": True, "ov_stocks": True, "ov_agenda": True, "ov_sports": True,
-    "bsky_alert": "",                  # Bluesky handle: new posts (last 3 hours) appear in the strip
     # LED Triumvirate cube: what each face shows (text is drawn upright on each panel)
     "cube_left": "wide",               # "wide" = one 128x64 screen around both side faces
     "cube_right": "weather",
@@ -730,7 +730,6 @@ def normalize_info(d):
     except (TypeError, ValueError):
         out["speed"] = INFO_DEFAULTS["speed"]
     out["calendars"] = "\n".join(parse_cal_urls(out["calendars"]))
-    out["bsky_alert"] = clean_handle(out["bsky_alert"])
     out["sports"] = ",".join(k for k in re.split(r"[\s,]+", str(out["sports"]).lower()) if k in SPORTS)
     out["sports_teams"] = ", ".join(t.strip() for t in re.split(r"[,;]+", str(out["sports_teams"])) if t.strip())[:200]
     if out["agenda_mode"] not in ("today", "next"):
@@ -1376,140 +1375,6 @@ def score_pieces(info, hour24=False):
     return pieces
 
 
-# ---------- Bluesky feeds (public, no account needed) ----------
-BSKY_API = "https://public.api.bsky.app"
-BSKY_CACHE = os.path.join(SETTINGS_DIR, "bluesky")
-BSKY_CACHE_KEEP = 80
-
-
-def clean_handle(text):
-    h = str(text or "").strip()
-    h = re.sub(r"^https?://(www\.)?bsky\.app/profile/", "", h, flags=re.I).split("/")[0]
-    return h.lstrip("@").strip().lower()
-
-
-def fetch_bluesky(handle, limit=30):
-    """(display name, posts newest first) - only the account's own posts that have a photo or video."""
-    import datetime
-    q = urllib.parse.urlencode({"actor": handle, "limit": limit, "filter": "posts_no_replies"})
-    try:
-        d = _get_json(f"{BSKY_API}/xrpc/app.bsky.feed.getAuthorFeed?{q}", timeout=15)
-    except urllib.error.HTTPError as err:
-        if err.code == 400:
-            raise ValueError(f"Bluesky doesn't know “{handle}” - check the handle")
-        raise
-    name, posts = handle, []
-    for item in d.get("feed") or []:
-        post = item.get("post") or {}
-        rec = post.get("record") or {}
-        author = post.get("author") or {}
-        if item.get("reason") or rec.get("reply") or author.get("handle", "").lower() not in (handle, ""):
-            continue                                   # reposts, replies, other people's posts
-        name = author.get("displayName") or name
-        emb = post.get("embed") or {}
-        if emb.get("$type", "").startswith("app.bsky.embed.recordWithMedia"):
-            emb = emb.get("media") or {}
-        images, video = [], None
-        if emb.get("$type", "").startswith("app.bsky.embed.images"):
-            images = [i.get("thumb") or i.get("fullsize") for i in emb.get("images") or [] if i.get("thumb") or i.get("fullsize")]
-        elif emb.get("$type", "").startswith("app.bsky.embed.video"):
-            video = {"thumb": emb.get("thumbnail"), "playlist": emb.get("playlist")}
-        if not images and not (video and (video["thumb"] or video["playlist"])):
-            continue
-        rkey = post.get("uri", "").rsplit("/", 1)[-1]
-        try:
-            created = datetime.datetime.fromisoformat(rec.get("createdAt", "").replace("Z", "+00:00")).astimezone()
-        except ValueError:
-            created = None
-        posts.append({"id": post.get("cid") or rkey, "text": clean_text(rec.get("text", "")),
-                      "images": images, "video": video, "created": created,
-                      "likes": post.get("likeCount") or 0,
-                      "url": f"https://bsky.app/profile/{handle}/post/{rkey}"})
-    return clean_text(name) or handle, posts
-
-
-class _BlueskyService:
-    """Checks each followed account every 5 minutes in the background."""
-    REFRESH, RETRY = 300, 120
-
-    def __init__(self):
-        self.data, self.errors, self.busy, self.next_try = {}, {}, set(), {}
-        self.lock = threading.Lock()
-
-    def get(self, handle):
-        """(name, posts) or None while the first load runs; plus the last error text."""
-        if not handle:
-            return None, None
-        now = time.time()
-        with self.lock:
-            d = self.data.get(handle)
-            if (d is None or now - d[0] > self.REFRESH) and handle not in self.busy \
-                    and now >= self.next_try.get(handle, 0):
-                self.busy.add(handle)
-                threading.Thread(target=self._fetch, args=(handle,), daemon=True).start()
-            return (d[1:] if d else None), self.errors.get(handle)
-
-    def _fetch(self, handle):
-        try:
-            name, posts = fetch_bluesky(handle)
-            with self.lock:
-                self.data[handle] = (time.time(), name, posts)
-                self.errors.pop(handle, None)
-        except Exception as err:
-            with self.lock:
-                self.errors[handle] = str(err)
-                self.next_try[handle] = time.time() + self.RETRY
-        finally:
-            with self.lock:
-                self.busy.discard(handle)
-
-
-BLUESKY = _BlueskyService()
-
-
-def bsky_image(url):
-    """Download (once) and open a post's picture."""
-    import hashlib
-    os.makedirs(BSKY_CACHE, exist_ok=True)
-    path = os.path.join(BSKY_CACHE, hashlib.sha1(url.encode()).hexdigest()[:20] + ".img")
-    if not os.path.isfile(path):
-        req = urllib.request.Request(url, headers={"User-Agent": _UA})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = resp.read()
-        with open(path + ".part", "wb") as f:
-            f.write(data)
-        os.replace(path + ".part", path)
-        files = sorted((os.path.join(BSKY_CACHE, n) for n in os.listdir(BSKY_CACHE)), key=os.path.getmtime)
-        for old in files[:-BSKY_CACHE_KEEP]:
-            try:
-                os.remove(old)
-            except OSError:
-                pass
-    else:
-        os.utime(path)
-    img = Image.open(path)
-    img.load()
-    return img
-
-
-def caption_pieces(text, color=(235, 235, 245), rating_color=(255, 205, 60)):
-    """Caption as text pieces, with ratings like 13/10 picked out."""
-    pieces, pos = [], 0
-    for m in re.finditer(r"\b\d{1,2}/10\b", text):
-        if m.start() > pos:
-            pieces.append(("text", text[pos:m.start()], color))
-        pieces.append(("text", m.group(0), rating_color))
-        pos = m.end()
-    if pos < len(text):
-        pieces.append(("text", text[pos:], color))
-    return pieces or [("text", " ", None)]
-
-
-def find_rating(text):
-    m = re.findall(r"\b(\d{1,2})/10\b", text or "")
-    return f"{m[-1]}/10" if m else ""
-
-
 def fmt_price(p):
     if p is None:
         return "…"
@@ -1872,25 +1737,45 @@ def _face_info(info, choice):
                                                  "show_agenda", "show_sports")})
 
 
-def cube_sides(canvas):
-    """The two side faces as one 128x64 picture (left face, then right face)."""
+def cube_sides(canvas, geo=None):
+    """The side faces as one picture, 64 rows tall: left face, then right face (of every
+    cube in a row, left to right)."""
+    if geo is not None:
+        return geo.sides(canvas)
     idx = cube_face_index()
     return np.concatenate([canvas[idx["left"]], canvas[idx["right"]]], axis=1)
 
 
-def cube_put(canvas, face, img):
-    canvas[cube_face_index()[face]] = img
+def cube_put(canvas, face, img, geo=None):
+    """Draw a 64x64 picture on a face (on every cube of a row)."""
+    if geo is not None:
+        geo.put(canvas, face, img)
+    else:
+        canvas[cube_face_index()[face]] = img
+
+
+def cube_put_sides(canvas, img, geo=None):
+    """Inverse of cube_sides: a (64 x 128*cubes) picture wrapped around the side faces."""
+    if geo is not None:
+        geo.put_sides(canvas, img)
+    else:
+        cube_put(canvas, "left", img[:, :64])
+        cube_put(canvas, "right", img[:, 64:128])
 
 
 class CubeInfoRenderer:
-    """Clock / weather / stocks laid out per cube face instead of on the flat canvas."""
+    """Clock / weather / stocks laid out per cube face instead of on the flat canvas.
+    With a row of cubes (geo), "wide" runs across the sides of all of them and the
+    per-face choices repeat on every cube."""
 
-    def __init__(self, info, size=(128, 128)):
+    def __init__(self, info, size=(128, 128), geo=None):
         self.info = i = normalize_info(info)
         self.w, self.h = size
+        self.geo = geo
+        n = geo.n if geo is not None else 1
         self.parts = []
         if i["cube_left"] == "wide":
-            self.parts.append(("sides", InfoRenderer(i, (128, 64))))
+            self.parts.append(("sides", InfoRenderer(i, (128 * n, 64))))
         else:
             for face in ("left", "right"):
                 if i["cube_" + face] != "none":
@@ -1903,218 +1788,26 @@ class CubeInfoRenderer:
         for where, r in self.parts:
             img = r.render(t)
             if where == "sides":
-                cube_put(canvas, "left", img[:, :64])
-                cube_put(canvas, "right", img[:, 64:])
+                cube_put_sides(canvas, img, self.geo)
             elif where == "top":
-                cube_put(canvas, "top", np.rot90(img, -self.info["cube_top_rot"]))
+                cube_put(canvas, "top", np.rot90(img, -self.info["cube_top_rot"]), self.geo)
             else:
-                cube_put(canvas, where, img)
+                cube_put(canvas, where, img, self.geo)
         return canvas
 
 
 class CubeOverlayStrip:
-    """The strip as a band around both side faces of the cube."""
+    """The strip as a band around the side faces of the cube (or of every cube in a row)."""
 
-    def __init__(self, info, size=(128, 128)):
-        self.strip = OverlayStrip(info, (128, 64))
+    def __init__(self, info, size=(128, 128), geo=None):
+        self.geo = geo
+        self.strip = OverlayStrip(info, (128 * (geo.n if geo is not None else 1), 64))
 
     def apply(self, frame, t):
-        sides = self.strip.apply(cube_sides(frame), t)
+        sides = self.strip.apply(cube_sides(frame, self.geo), t)
         out = frame.copy()
-        cube_put(out, "left", sides[:, :64])
-        cube_put(out, "right", sides[:, 64:])
+        cube_put_sides(out, sides, self.geo)
         return out
-
-
-class BlueskySource:
-    """Content type "Bluesky feed": each recent post's photo (or video) with its caption
-    scrolling underneath, one after another. On the cube: photo and caption around the
-    sides, the rating (e.g. 13/10) big on the top face."""
-    FPS = 25
-
-    def __init__(self, r, size, cube=False):
-        self.handle = clean_handle(r.get("bsky_handle"))
-        self.count = max(1, min(20, int(r.get("bsky_count") or 5)))
-        self.seconds = max(3, min(120, int(r.get("bsky_seconds") or 10)))
-        self.today_only = bool(r.get("bsky_today", True))
-        self.captions = bool(r.get("bsky_captions", True))
-        self.videos = bool(r.get("bsky_videos", True))
-        self.fit = r.get("fit", "contain")
-        self.size, self.cube = size, cube
-        self.speed = max(5, min(80, int((r.get("info") or {}).get("speed") or 20)))
-        self.view = (64, 64) if cube else size                      # the picture's frame
-        self.font = FONT3 if self.view[1] < 40 or self.view[0] < 48 else FONT5
-        self.band = self.font.cap + 2 if self.captions and not cube else 0   # caption strip below the photo
-        self.pic_size = (self.view[0], self.view[1] - self.band)
-        self.stop_evt, self.on_status = threading.Event(), (lambda text: None)
-
-    def attach(self, stop_evt, on_status):
-        self.stop_evt, self.on_status = stop_evt, on_status
-
-    def pick(self, posts):
-        import datetime
-        today = datetime.datetime.now().astimezone().date()
-        todays = [p for p in posts if p["created"] and p["created"].date() == today]
-        chosen = todays if self.today_only and todays else posts
-        return list(reversed(chosen[:self.count]))                 # oldest first, newest last
-
-    def _wrapped(self, text):
-        """Caption word-wrapped for a 64-pixel cube face: (image, height)."""
-        lines, cur = [], ""
-        for word in text.split():
-            trial = (cur + " " + word).strip()
-            if FONT5.width(trial) <= 62 or not cur:
-                cur = trial
-            else:
-                lines.append(cur)
-                cur = word
-        if cur:
-            lines.append(cur)
-        cv = _Canvas(64, max(64, len(lines) * 9 + 2))
-        for n, line in enumerate(lines):
-            run = _Run(FONT5, 1, caption_pieces(line))
-            run.draw(cv, max(0, (64 - run.width) // 2), 1 + n * 9)
-        return cv.img
-
-    def _compose(self, pic, post_run, rating, t, wrapped=None):
-        """pic: picture at self.pic_size -> full frame bytes."""
-        if not self.cube:
-            f = np.zeros((self.view[1], self.view[0], 3), np.uint8)
-            f[:pic.shape[0]] = pic
-            if self.band and post_run is not None:
-                cv = _Canvas(self.view[0], self.view[1])
-                cv.img = f
-                _marquee_run(cv, post_run, self.view[1] - self.band + 1, t, 0, self.view[0], self.speed)
-            return f.tobytes()
-        canvas = np.zeros((self.size[1], self.size[0], 3), np.uint8)
-        cube_put(canvas, "left", pic)
-        if wrapped is not None and self.captions:
-            extra = wrapped.shape[0] - 64                 # long caption: pause, scroll up, pause
-            if extra > 0:
-                period = extra / 6 + 6
-                k = t % period
-                off = int(min(extra, max(0, (k - 3) * 6)))
-            else:
-                off = 0
-            cube_put(canvas, "right", wrapped[off:off + 64])
-        if rating:
-            top = _Canvas(64, 64)
-            run = _Run(FONT5, 2 if FONT5.width(rating, 2) <= 62 else 1, [("text", rating, (255, 205, 60))])
-            run.draw(top, (64 - run.width) // 2, (64 - run.height) // 2)
-            cube_put(canvas, "top", top.img)
-        return canvas.tobytes()
-
-    def _waiting(self, text, secs=2.0):
-        """Show a short message for a moment (start-up / errors)."""
-        cv = _Canvas(*self.pic_size)
-        run = _Run(self.font, 1, [("text", text, DIM)])
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < secs and not self.stop_evt.is_set():
-            img = cv.img.copy()
-            c2 = _Canvas(*self.pic_size)
-            c2.img = img
-            if run.width <= self.pic_size[0]:
-                run.draw(c2, (self.pic_size[0] - run.width) // 2, (self.pic_size[1] - run.height) // 2)
-            else:
-                _marquee_run(c2, run, (self.pic_size[1] - run.height) // 2, time.monotonic() - t0, 0,
-                             self.pic_size[0], 25)
-            yield self._compose(img[:self.pic_size[1]], None, "", 0), 1 / self.FPS
-
-    def __iter__(self):
-        if not self.handle:
-            yield from self._waiting("Enter a Bluesky handle", 5)
-            return
-        got, err = BLUESKY.get(self.handle)
-        t_start = time.monotonic()
-        while got is None and not self.stop_evt.is_set():
-            if err and time.monotonic() - t_start > 3:
-                self.on_status(f"Bluesky: {err}")
-                yield from self._waiting("Bluesky?", 5)
-                return
-            yield from self._waiting("Loading…", 0.5)
-            got, err = BLUESKY.get(self.handle)
-        if got is None:
-            return
-        name, posts = got
-        chosen = self.pick(posts)
-        if not chosen:
-            yield from self._waiting(f"No photos from {self.handle} yet", 5)
-            return
-        self.on_status("Streaming")
-        for post in chosen:
-            if self.stop_evt.is_set():
-                return
-            run = _Run(self.font, 1, caption_pieces(post["text"])) if self.captions and post["text"] else None
-            wrapped = self._wrapped(post["text"]) if self.cube and post["text"] else None
-            rating = find_rating(post["text"])
-            played = False
-            if post["video"] and self.videos:
-                played = yield from self._play_video(post, run, rating, wrapped)
-            if not played:
-                pics = post["images"] or ([post["video"]["thumb"]] if post["video"] and post["video"]["thumb"] else [])
-                yield from self._show_pictures(pics, run, rating, wrapped)
-
-    def _show_pictures(self, urls, run, rating, wrapped=None):
-        frames = []
-        w, h = self.pic_size
-        for u in urls[:4]:
-            try:
-                frames.append(np.frombuffer(fit_frame(bsky_image(u), self.pic_size, self.fit), np.uint8)
-                              .reshape(h, w, 3))
-            except Exception:
-                continue
-        if not frames:
-            return
-        # long enough for the caption to scroll past once, at least the set time
-        need = self.seconds
-        if self.band and run is not None and run.width > w:
-            need = max(need, (run.width + w) / self.speed + 1)
-        if wrapped is not None and wrapped.shape[0] > 64:
-            need = max(need, (wrapped.shape[0] - 64) / 6 + 6)
-        t0 = time.monotonic()
-        while not self.stop_evt.is_set():
-            t = time.monotonic() - t0
-            if t >= need:
-                return
-            pic = frames[min(len(frames) - 1, int(t / need * len(frames)))]
-            yield self._compose(pic, run, rating, t, wrapped), 1 / self.FPS
-
-    def _play_video(self, post, run, rating, wrapped=None):
-        """Download the post's video (once, via yt-dlp) and play it with the caption. False if it can't."""
-        try:
-            self.on_status("Bluesky: getting video…")
-            kind, path = youtube_prepare(post["url"], lambda s: None, self.stop_evt)
-            if kind != "file":
-                return False
-            video = VideoSource(path, self.pic_size, self.fit)
-        except Exception:
-            self.on_status("Streaming")
-            return False
-        self.on_status("Streaming")
-        t0, frames = time.monotonic(), 0
-        limit = max(self.seconds, 60)
-        for data, delay in video:
-            if self.stop_evt.is_set() or time.monotonic() - t0 > limit:
-                break
-            frames += 1
-            base = np.frombuffer(data, np.uint8).reshape(self.pic_size[1], self.pic_size[0], 3)
-            n = max(1, int(round(delay / 0.04)))
-            for _ in range(n):
-                yield self._compose(base, run, rating, time.monotonic() - t0, wrapped), delay / n
-        return frames > 0
-
-
-def _marquee_run(cv, run, y, t, x0, x1, speed):
-    span = x1 - x0
-    gap = max(span // 3, 8 * run.scale)
-    period = run.width + gap
-    off = int(t * speed * run.scale) % period
-    x = x0 + span - off
-    while x > x0 - period:
-        x -= period
-    while x < x1:
-        run.draw(cv, x, y, clip=(x0, x1))
-        x += period
 
 
 class InfoSource:
@@ -2122,7 +1815,8 @@ class InfoSource:
     FPS = 25
 
     def __init__(self, info, size, cube=False):
-        self.renderer = CubeInfoRenderer(info, size) if cube else InfoRenderer(info, size)
+        geo = cube if isinstance(cube, TriGeometry) else None
+        self.renderer = CubeInfoRenderer(info, size, geo) if cube else InfoRenderer(info, size)
 
     def __iter__(self):
         t0 = time.monotonic()
@@ -2177,13 +1871,6 @@ class OverlayStrip:
             moving += self.r.agenda_pieces(now, "next")
         if i["show_sports"] and i["sports"]:
             moving += ([("text", "   ", None)] if moving else []) + score_pieces(i, i["hour24"])
-        if i["bsky_alert"]:
-            got, _ = BLUESKY.get(i["bsky_alert"])
-            if got:
-                fresh = [p for p in got[1] if p["created"] and time.time() - p["created"].timestamp() < 3 * 3600]
-                if fresh:
-                    moving += ([("text", "   ", None)] if moving else []) + [("text", "New: ", (120, 190, 255))] + \
-                        caption_pieces(fresh[0]["text"][:120] or "new post")
         if i["show_stocks"] and (self.r.symbols or i["movers"]):
             moving += ([("text", "   ", None)] if moving else []) + self.r.stock_pieces(quotes, time.time())
         if moving and x < self.w - 8:
@@ -2200,7 +1887,8 @@ class OverlaySource:
     def __init__(self, source, info, size, cube=False):
         self.source = source
         self.t0 = time.monotonic()          # one clock for the ticker, even when a GIF loops
-        self.strip = CubeOverlayStrip(info, size) if cube else OverlayStrip(info, size)
+        geo = cube if isinstance(cube, TriGeometry) else None
+        self.strip = CubeOverlayStrip(info, size, geo) if cube else OverlayStrip(info, size)
         self.w, self.h = size
 
     def attach(self, stop_evt, on_status):          # pass through to sources that report progress
@@ -2219,11 +1907,10 @@ def open_receiver_source(r, size):
     """The content for a receiver, with the clock/weather/stocks strip on top if one is set."""
     info = r.get("info") or {}
     cube = r.get("layout") == "triumvirate"
+    if cube and tri_row_cubes(r)[1:]:
+        cube = get_geometry(r)                  # a row of cubes: per-face content repeats on each
     if r.get("source") == "info":
         return InfoSource(info, size, cube)
-    if r.get("source") == "bluesky":
-        src = BlueskySource(r, size, cube)
-        return src if (info.get("overlay") or "none") == "none" or cube else OverlaySource(src, info, size, cube)
     src = _open_base_source(r, size)
     if (info.get("overlay") or "none") != "none":
         src = OverlaySource(src, info, size, cube)
@@ -2374,8 +2061,6 @@ def _content_label(r):
         m = r.get("folder_minutes", 5)
         every = f"{m:g} min" if m >= 1 else f"{round(m * 60)} s"
         return f"▣ Folder {name} ({'shuffled' if r.get('folder_order') == 'shuffle' else 'in order'}, every {every})"
-    if r.get("source") == "bluesky":
-        return "◆ Bluesky @" + (r.get("bsky_handle") or "—")
     if r.get("source") == "youtube":
         url = r.get("youtube_url") or "—"
         return "▶ YouTube " + re.sub(r"^https?://(www\.)?", "", url)[:40]
@@ -2406,9 +2091,14 @@ def ddp_packets(data, seq):
 class Streamer(threading.Thread):
     """Background thread that loops a source to WLED until stop() is called."""
 
-    def __init__(self, host, source, get_brightness, on_frame, on_status, mapper=None):
+    def __init__(self, host, source, get_brightness, on_frame, on_status, mapper=None, targets=None,
+                 preview=None):
+        """targets: [(host, mapper)] to send each frame to several devices at once (a row
+        of cubes sharing one canvas); preview: mapper whose masked() makes the preview."""
         super().__init__(daemon=True)
         self.host, self.source, self.mapper = host, source, mapper
+        self.targets = targets or [(host, mapper)]
+        self.preview = preview if preview is not None else (mapper if len(self.targets) == 1 else None)
         self.get_brightness, self.on_frame, self.on_status = get_brightness, on_frame, on_status
         self._stop_evt = threading.Event()
         self._tables = {}
@@ -2429,7 +2119,7 @@ class Streamer(threading.Thread):
 
     def run(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        addr, seq, sent = None, 1, 0
+        addrs, seq, sent = None, 1, 0
         next_time = time.monotonic()
         try:
             while not self._stop_evt.is_set():
@@ -2437,25 +2127,28 @@ class Streamer(threading.Thread):
                     if self._stop_evt.is_set():
                         break
                     try:
-                        if addr is None:
-                            addr = (socket.gethostbyname(self.host), DDP_PORT)
-                        wire = self.mapper.to_wiring(data) if self.mapper else data
-                        out = self._dim(wire)
-                        for pkt in ddp_packets(out, seq):
-                            sock.sendto(pkt, addr)
+                        if addrs is None:
+                            addrs = [(socket.gethostbyname(h), DDP_PORT) for h, _ in self.targets]
+                        # Build every device's frame first, then send them back to back, so a
+                        # row of cubes shows each frame within a few milliseconds of each other.
+                        outs = [self._dim(m.to_wiring(data) if m else data) for _, m in self.targets]
+                        for addr, out in zip(addrs, outs):
+                            for pkt in ddp_packets(out, seq):
+                                sock.sendto(pkt, addr)
                         sent += 1
                         if sent == 1:
-                            self.on_status(f"Streaming to {addr[0]}")
+                            self.on_status("Streaming to " + ", ".join(a[0] for a in addrs))
                     except OSError as err:
                         # Network hiccup (Wi-Fi drop, DNS): wait and retry, don't die.
-                        addr = None
+                        addrs = None
                         self.on_status(f"Network error, retrying: {err}")
                         if self._stop_evt.wait(3):
                             break
                         next_time = time.monotonic()
                         continue
                     seq = seq % 15 + 1
-                    self.on_frame(self._dim(self.mapper.masked(data)) if self.mapper else out)
+                    self.on_frame(self._dim(self.preview.masked(data)) if self.preview
+                                  else (outs[0] if len(outs) == 1 else self._dim(data)))
                     next_time += delay
                     wait = next_time - time.monotonic()
                     if wait > 0:
@@ -2482,10 +2175,25 @@ TRI_CHAIN = (192, 64)
 _tri_cache = {}
 
 
+TRI_PITCHES = {"2": 1.0, "2.5": 1.25}   # canvas pixels per LED, relative to a P2 (2 mm) cube
+TRI_MM_PER_PX = 2.0 * 0.7071            # a face is at 45 degrees: one canvas column = 1.41 mm across the row
+
+
+def _tri_place(cx, cy, scale, x0, y0):
+    """Single-cube canvas coordinates -> the shared canvas (cube scaled, then moved)."""
+    if scale == 1 and not x0 and not y0:
+        return cx, cy
+    return (x0 + np.floor((cx + 0.5) * scale)).astype(np.int64), (y0 + np.floor((cy + 0.5) * scale)).astype(np.int64)
+
+
 class TriumvirateMapper:
-    def __init__(self, panels):
+    """One cube: which canvas pixel each of its 12,288 LEDs shows. canvas/x0/y0/scale
+    place the cube on a bigger canvas shared by a row of cubes."""
+
+    def __init__(self, panels, canvas=TRI_CANVAS, x0=0, y0=0, scale=1.0):
         import numpy as np
         self.np = np
+        self.canvas = canvas
         yy, xx = np.mgrid[0:TRI_CHAIN[1], 0:TRI_CHAIN[0]]
         p, u, v = xx // 64, xx % 64, yy
         face = np.choose(p, [panels[0][0], panels[1][0], panels[2][0]])
@@ -2495,16 +2203,17 @@ class TriumvirateMapper:
         b = np.select([rot == 1, rot == 2, rot == 3], [u, 63 - v, 63 - u], v)
         cx = np.select([face == 0, face == 1], [63 + a - b, a], 64 + a)
         cy = np.select([face == 0, face == 1], [(a + b) // 2, 32 + a // 2 + b], 63 - a // 2 + b)
-        cx = np.clip(cx, 0, TRI_CANVAS[0] - 1)
-        cy = np.clip(cy, 0, TRI_CANVAS[1] - 1)
-        self.index = (cy * TRI_CANVAS[0] + cx).ravel().astype(np.int64)       # LED -> canvas pixel
-        covered = np.zeros(TRI_CANVAS[0] * TRI_CANVAS[1], bool)
+        cx, cy = _tri_place(cx, cy, scale, x0, y0)
+        cx = np.clip(cx, 0, canvas[0] - 1)
+        cy = np.clip(cy, 0, canvas[1] - 1)
+        self.index = (cy * canvas[0] + cx).ravel().astype(np.int64)           # LED -> canvas pixel
+        covered = np.zeros(canvas[0] * canvas[1], bool)
         covered[self.index] = True
         self.covered = covered                                                # canvas pixels some LED shows
         self.leds = self.index.size
 
     def to_wiring(self, canvas):
-        """128x128 RGB canvas bytes -> 12,288 LEDs in chain order."""
+        """RGB canvas bytes -> 12,288 LEDs in chain order."""
         px = self.np.frombuffer(canvas, self.np.uint8).reshape(-1, 3)
         return px[self.index].tobytes()
 
@@ -2515,18 +2224,155 @@ class TriumvirateMapper:
         return px.tobytes()
 
 
+class TriGeometry:
+    """A row of LED Triumvirate cubes side by side, corners facing you, as one canvas.
+
+    Every cube is drawn the way you see it from the front - the same hexagon a single
+    cube uses - and the hexagons are placed left to right at their real spacing, so a
+    picture or effect drawn on the wide canvas lands on each LED where it really is:
+    things moving across the canvas travel from cube to cube, and the parts of the
+    canvas that fall between the cubes (the V-shaped gaps above and below where two
+    cubes meet, and any space you leave between them) simply aren't shown. Bigger P2.5
+    cubes are drawn bigger. Cubes stand on the same surface (bottoms lined up)."""
+
+    def __init__(self, cubes):
+        """cubes: [{"tri_panels", "pitch", "gap_mm"}, ...] left to right; gap_mm = space
+        between this cube and the one before it, seen from the front."""
+        scales = [TRI_PITCHES.get(str(c.get("pitch")), 1.0) for c in cubes]
+        h = max(int(round(TRI_CANVAS[1] * s)) for s in scales)
+        x, places = 0.0, []
+        for i, (c, sc) in enumerate(zip(cubes, scales)):
+            if i:
+                x += max(0.0, float(c.get("gap_mm") or 0)) / TRI_MM_PER_PX
+            x0 = int(round(x))
+            places.append((x0, h - int(round(TRI_CANVAS[1] * sc)), sc))
+            x += TRI_CANVAS[0] * sc
+        self.size = (int(round(x)), h)
+        self.n = len(cubes)
+        self.mappers = [TriumvirateMapper(c["tri_panels"], self.size, x0, y0, sc)
+                        for c, (x0, y0, sc) in zip(cubes, places)]
+        self.faces = []
+        for x0, y0, sc in places:
+            faces = {}
+            for name, (cy, cx) in cube_face_index().items():
+                px, py = _tri_place(cx, cy, sc, x0, y0)
+                faces[name] = (np.clip(py, 0, self.size[1] - 1), np.clip(px, 0, self.size[0] - 1))
+            self.faces.append(faces)
+        self.covered = np.logical_or.reduce([m.covered for m in self.mappers])
+
+    def put(self, canvas, face, img):
+        for f in self.faces:
+            canvas[f[face]] = img
+
+    def sides(self, canvas):
+        return np.concatenate([canvas[f[side]] for f in self.faces for side in ("left", "right")], axis=1)
+
+    def put_sides(self, canvas, img):
+        for i, f in enumerate(self.faces):
+            canvas[f["left"]] = img[:, 128 * i:128 * i + 64]
+            canvas[f["right"]] = img[:, 128 * i + 64:128 * i + 128]
+
+    def masked(self, canvas):
+        """The wide canvas as the row shows it (for previews)."""
+        px = np.frombuffer(canvas, np.uint8).reshape(-1, 3).copy()
+        px[~self.covered] = 0
+        return px.tobytes()
+
+
+_geo_cache = {}
+
+
+def tri_row_cubes(r):
+    """Every cube of a Triumvirate receiver, left to right: the receiver's own device
+    first, then the extra cubes in tri_row. Each: host, device, tri_panels, pitch, gap_mm."""
+    first = {"host": r.get("host", ""), "device": r.get("device", "wled"),
+             "tri_panels": r.get("tri_panels") or RECEIVER_DEFAULTS["tri_panels"],
+             "pitch": r.get("tri_pitch", "2"), "gap_mm": 0}
+    if r.get("layout") != "triumvirate":
+        return [first]
+    return [first] + [c for c in (r.get("tri_row") or []) if isinstance(c, dict)]
+
+
+def get_geometry(r):
+    cubes = tri_row_cubes(r)
+    key = tuple((tuple(tuple(p) for p in c["tri_panels"]), str(c.get("pitch")), float(c.get("gap_mm") or 0))
+                for c in cubes)
+    if key not in _geo_cache:
+        _geo_cache[key] = TriGeometry(cubes)
+    return _geo_cache[key]
+
+
 def get_mapper(r):
+    """What turns this receiver's canvas into LEDs (also used for the preview): None for a
+    plain matrix, a TriumvirateMapper for one cube, a TriGeometry for a row of cubes."""
     if r.get("layout") != "triumvirate":
         return None
+    if tri_row_cubes(r)[1:]:
+        return get_geometry(r)
     key = tuple(tuple(p) for p in r["tri_panels"])
     if key not in _tri_cache:
         _tri_cache[key] = TriumvirateMapper(r["tri_panels"])
     return _tri_cache[key]
 
 
+def stream_targets(r):
+    """[(host, device, mapper)] - every device this receiver streams to."""
+    mapper = get_mapper(r)
+    if isinstance(mapper, TriGeometry):
+        return [(c["host"], c.get("device", "wled"), m) for c, m in zip(tri_row_cubes(r), mapper.mappers)]
+    return [(r["host"], r.get("device", "wled"), mapper)]
+
+
 def canvas_size(r):
-    """What the content is drawn at: the cube's canvas, or the matrix size."""
-    return TRI_CANVAS if r.get("layout") == "triumvirate" else parse_size(r["size"])
+    """What the content is drawn at: the cube's canvas (a row of cubes: the whole row),
+    or the matrix size."""
+    if r.get("layout") != "triumvirate":
+        return parse_size(r["size"])
+    return get_geometry(r).size if tri_row_cubes(r)[1:] else TRI_CANVAS
+
+
+def device_turn_on(host, device, stream_layer, effects_layer):
+    """Get a device ready for a stream. Raises RuntimeError if MoonLight didn't switch layers."""
+    moonlight = device == "moonlight"
+    try:
+        # lor 0 = make sure a leftover "live override" doesn't hide the stream
+        wled_post_state(host, {"on": True} if moonlight else {"on": True, "lor": 0})
+    except Exception:
+        pass
+    if moonlight:
+        # MoonLight: show the stream layer alone, so the frame goes to the panels untouched
+        try:
+            ml_switch_to_stream(host, stream_layer, effects_layer)
+        except Exception as err:
+            raise RuntimeError(f"MoonLight {host} didn't switch layers ({err}) - check the layer names "
+                               f"“{stream_layer}” / “{effects_layer}” in Edit") from None
+
+
+def device_release(host, device, turn_off, stream_layer, effects_layer):
+    """Hand a device back after a stream (tries 3 times)."""
+    if device == "moonlight":
+        # MoonLight holds the last frame, so switch back to its own effects layer
+        # (also when turning it off, so they're there when it's switched back on).
+        for _ in range(3):
+            try:
+                ml_switch_to_effects(host, stream_layer, effects_layer)
+                if turn_off:
+                    wled_post_state(host, {"on": False})
+                return
+            except Exception:
+                time.sleep(1)
+        return
+    # {"live": false} tells WLED the stream has ended, so it goes straight
+    # back to its own effects instead of staying in realtime mode.
+    state = {"live": False}
+    if turn_off:
+        state["on"] = False
+    for _ in range(3):
+        try:
+            wled_post_state(host, state)
+            return
+        except Exception:
+            time.sleep(1)
 
 
 # --------------------------------------------------------------------------- #
@@ -2724,7 +2570,9 @@ def normalize_receiver(r, index=0):
         out["fit"] = "contain"
     if out["stop_action"] not in ("effects", "off"):
         out["stop_action"] = "effects"
-    if out["source"] not in ("file", "animation", "youtube", "info", "bluesky", "folder"):
+    if out["source"] == "bluesky":                # Bluesky feeds were removed: show the info screen instead
+        out["source"] = "info"
+    if out["source"] not in ("file", "animation", "youtube", "info", "folder"):
         out["source"] = "file"
     out["folder"] = str(out.get("folder") or "").strip().strip('"')
     try:
@@ -2734,14 +2582,6 @@ def normalize_receiver(r, index=0):
     if out["folder_order"] not in ("order", "shuffle"):
         out["folder_order"] = "order"
     out["folder_subfolders"] = bool(out.get("folder_subfolders"))
-    out["bsky_handle"] = clean_handle(out.get("bsky_handle"))
-    for k, lo, hi in (("bsky_count", 1, 20), ("bsky_seconds", 3, 120)):
-        try:
-            out[k] = max(lo, min(hi, int(out[k])))
-        except (TypeError, ValueError):
-            out[k] = RECEIVER_DEFAULTS[k]
-    for k in ("bsky_today", "bsky_captions", "bsky_videos"):
-        out[k] = bool(out.get(k))
     out["info"] = normalize_info(out.get("info"))
     out["youtube_url"] = str(out.get("youtube_url") or "").strip()
     if not isinstance(out["anim_params"], dict):
@@ -2762,10 +2602,38 @@ def normalize_receiver(r, index=0):
         out["tri_panels"] = panels
     except (TypeError, ValueError):
         out["tri_panels"] = [list(p) for p in RECEIVER_DEFAULTS["tri_panels"]]
+    if str(out["tri_pitch"]) not in TRI_PITCHES:
+        out["tri_pitch"] = "2"
+    out["tri_pitch"] = str(out["tri_pitch"])
+    out["tri_row"] = normalize_tri_row(out.get("tri_row"))
     out["ml_stream_layer"] = str(out["ml_stream_layer"] or "Stream").strip() or "Stream"
     out["ml_effects_layer"] = str(out["ml_effects_layer"] or "").strip()
     if not out["name"]:
         out["name"] = f"Receiver {index + 1}"
+    return out
+
+
+def normalize_tri_row(row):
+    """The extra cubes of a row (up to 7), cleaned up."""
+    out = []
+    for c in (row if isinstance(row, list) else [])[:7]:
+        if not isinstance(c, dict):
+            continue
+        cube = {"host": str(c.get("host") or "").strip(),
+                "device": c.get("device") if c.get("device") in ("wled", "moonlight") else "wled",
+                "pitch": str(c.get("pitch")) if str(c.get("pitch")) in TRI_PITCHES else "2"}
+        try:
+            cube["gap_mm"] = round(max(0.0, min(2000.0, float(c.get("gap_mm") or 0))), 1)
+        except (TypeError, ValueError):
+            cube["gap_mm"] = 0.0
+        try:
+            panels = [[int(f), int(rt)] for f, rt in c.get("tri_panels")]
+            if len(panels) != 3 or not all(0 <= f <= 2 and 0 <= rt <= 3 for f, rt in panels):
+                raise ValueError
+        except (TypeError, ValueError):
+            panels = [list(p) for p in RECEIVER_DEFAULTS["tri_panels"]]
+        cube["tri_panels"] = panels
+        out.append(cube)
     return out
 
 

@@ -1,9 +1,8 @@
 WLED Streamer
 =============
 
-Streams GIFs, videos, folders of GIFs, YouTube links, 36 built-in animations,
-a clock / weather / calendar / stocks / scores screen and Bluesky photo feeds
-to one or more WLED or MoonLight LED matrices over DDP, each with its own
+Streams GIFs, videos, folders of GIFs, YouTube links, 36 built-in animations
+and a clock / weather / calendar / stocks / scores screen to one or more WLED or MoonLight LED matrices over DDP, each with its own
 optional schedule. Free software under the GNU GPL v3 (see LICENSE).
 Two ways to run it:
 
@@ -45,7 +44,9 @@ and run the same installer - it uses Python and installs Pillow + OpenCV.
 On the phone page you can add/edit receivers, start/stop them (or all), see a
 live preview of what each panel shows, change brightness, pick animations and
 tweak their settings with a live preview, upload GIFs/videos from the phone,
-and set schedules. Schedules use the SERVER's clock and time zone.
+and set schedules. For "GIF / video", "Pick from" also lists the folders
+approved in allowed_folders.txt (see Folder playlist below): open one, go
+into its subfolders and tap a single GIF or video to stream. Schedules use the SERVER's clock and time zone.
 
 Security: anyone on your network can open the page unless you use -Password.
 Don't port-forward it to the internet; for access away from home use a VPN
@@ -145,25 +146,6 @@ so Yahoo doesn't block your PC. A price flashes green or red when it changes;
 the % is the change since yesterday's close. If Yahoo does refuse requests,
 the app waits 2 minutes and tries again, keeping the last prices on screen.
 
-Bluesky feeds (e.g. WeRateDogs)
--------------------------------
-Content "Bluesky feed" shows a public Bluesky account's latest posts one after
-another: the photo above a scrolling caption, ratings like 13/10 picked out in
-gold. No Bluesky account or sign-in needed. WeRateDogs is weratedogs.com.
-  * "Check" shows how many recent photo/video posts there are, and today's.
-  * Show the latest N posts, X seconds per photo (a long caption gets enough
-    time to scroll past once). "Only today's" sticks to today's posts when
-    there are some, otherwise the latest ones.
-  * Videos are downloaded once (with the same yt-dlp that YouTube links use)
-    and played; if that fails, the video's thumbnail is shown instead.
-  * Reposts, replies and text-only posts are skipped. New posts are checked
-    every 5 minutes; pictures are kept in %APPDATA%\WLEDStreamer\bluesky.
-  * On the LED Triumvirate cube: photo on the left face, the whole caption
-    word-wrapped on the right face, and the rating big on the top face.
-  * Strip alerts: in "Clock, weather, calendar & stocks…" > Strip, enter a
-    handle under "New Bluesky posts from" - a post from the last 3 hours
-    scrolls by in the strip over whatever else is playing.
-
 Clock, weather, calendar, stocks & scores (phone page)
 -----------------------------------------------------
 In a receiver: Content "Clock & info" shows a screen laid out for that panel;
@@ -178,17 +160,10 @@ settings with a live preview (Screen / Strip over content):
   * Sports scores: tick leagues, optional team list; live first, flashing
     when a team scores (ESPN's public feed, unofficial).
   * Strip over other content: Off/Top/Bottom. It shows what's ticked under
-    Show (clock, temperature, next event, scores, stocks) plus new Bluesky posts. Works over
-    GIFs, videos, YouTube, animations and Bluesky feeds.
+    Show (clock, temperature, next event, scores, stocks). Works over
+    GIFs, videos, YouTube, animations and folders.
   * Cube faces (LED Triumvirate only): what each face shows; text upright.
 Every section has a Check button. The clock uses the server's time zone.
-
-Bluesky feeds (phone page)
---------------------------
-Content "Bluesky": a public account's latest photo/video posts with
-captions, ratings like 13/10 in gold (WeRateDogs = weratedogs.com). Latest N
-posts, seconds per photo, today's only, captions, videos. No account needed.
-On the cube: photo left, caption right, rating on top.
 
 Running from Python needs:  pip install icalendar recurring-ical-events tzdata yt-dlp
 (the .exe built with build_server_exe.bat has them built in).
@@ -248,6 +223,23 @@ device, so a reboot brings back your own effects):
                 you press Stop.
 "Test" also reads MoonLight's layout and fills in the matrix size, and warns
 if the stream layer is set up for the other kind of layout.
+
+A row of cubes as one canvas
+  Put several cubes side by side, corners facing you, and stream to them as
+  one display: edit the left-most cube's receiver and use "Cubes in a row…"
+  (desktop) or "More cubes in a row" (phone page) to add the others, left to
+  right, each with its IP, device (WLED or MoonLight), panels (P2 or P2.5),
+  wiring, and the space between it and the cube to its left (mm, measured
+  from the front).
+  Content is drawn on one wide canvas laid out the way you see the row: each
+  cube is its hexagon, at its real size and spacing, bottoms lined up. Each
+  LED shows the canvas pixel where it really sits, so video, animations and
+  scrolling text travel from cube to cube; whatever falls in the gaps between
+  cubes isn't shown. Every frame goes to all cubes back to back, so they stay
+  in step. The clock / weather screen and the ticker strip run around the
+  side faces of all the cubes ("Wide across both sides"); other face choices
+  repeat on every cube. MoonLight cubes each need the stream layer ("Set up
+  MoonLight layer" next to each cube); the layer names are shared.
 
 
 Desktop app setup
@@ -314,5 +306,5 @@ https://github.com/marcmerlin/FastLED_NeoMatrix_SmartMatrix_LEDMatrix_GFX_Demos
 The fonts in animations\fonts are under the SIL Open Font License, except
 DejaVu Sans which has its own free licence (animations\fonts\licenses).
 
-Not affiliated with WLED, MoonModules, Yahoo, ESPN, Bluesky, Google or
+Not affiliated with WLED, MoonModules, Yahoo, ESPN, Google or
 Microsoft.

@@ -1,7 +1,7 @@
 # WLED Streamer
 
-Streams GIFs, videos, folders of GIFs, YouTube links, built-in animations, a
-clock / weather / calendar / stocks / scores screen and Bluesky photo feeds to
+Streams GIFs, videos, folders of GIFs, YouTube links, built-in animations and a
+clock / weather / calendar / stocks / scores screen to
 WLED and MoonLight (MoonModules) LED matrices over DDP. Each receiver has its own
 content and optional daily schedule.
 

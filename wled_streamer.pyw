@@ -47,9 +47,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np                                          # noqa: E402
 import wled_core as core                                    # noqa: E402,F401
 from wled_core import (                                     # noqa: E402
-    _team_match, _yt_error, animation_info, animation_list, APP_NAME, BLUESKY, CALENDARS,
-    canvas_size, clean_handle, content_label, CUBE_CHOICES, cube_face_index, CubeInfoRenderer,
-    CubeOverlayStrip, DAYS, fetch_bluesky, fetch_calendar, fetch_scores, fetch_screener,
+    _team_match, _yt_error, animation_info, animation_list, APP_NAME, CALENDARS,
+    canvas_size, device_release, device_turn_on, stream_targets, content_label, CUBE_CHOICES, cube_face_index, CubeInfoRenderer,
+    CubeOverlayStrip, DAYS, fetch_calendar, fetch_scores, fetch_screener,
     fetch_weather, fmt_price, folder_files, get_mapper, IMAGE_EXTS, in_schedule, INFO_DEFAULTS,
     InfoRenderer, load_settings, ml_layers, ml_layout_size, ml_module, ml_receive_modes,
     ml_setup_stream_layer, ml_switch_to_effects, ml_switch_to_stream, MOVER_LISTS, normalize_info,
@@ -143,6 +143,7 @@ class ReceiverDialog(tk.Toplevel):
     PREVIEW_PX = 192
     DEVICES = {"wled": "WLED", "moonlight": "MoonLight (MoonModules)"}
     LAYOUTS = {"matrix": "Plain matrix", "triumvirate": "LED Triumvirate cube"}
+    PITCHES = {"2": "P2 (128 mm faces)", "2.5": "P2.5 (160 mm faces)"}
 
     def __init__(self, parent, receiver, title, app=None, rid=None):
         super().__init__(parent)
@@ -203,6 +204,19 @@ class ReceiverDialog(tk.Toplevel):
                                        "on a 128×128 canvas; the cube shows its middle hexagon.",
                   foreground="gray", justify="left").grid(row=3, column=0, columnspan=4, sticky="w", padx=4,
                                                           pady=(2, 4))
+        ttk.Label(self.tri_frame, text="Panels:").grid(row=4, column=0, sticky="w", padx=4, pady=2)
+        self.pitch_var = tk.StringVar(value=self.PITCHES[r.get("tri_pitch", "2")])
+        cb = ttk.Combobox(self.tri_frame, textvariable=self.pitch_var, values=list(self.PITCHES.values()),
+                          state="readonly", width=18)
+        cb.grid(row=4, column=1, columnspan=3, sticky="w", padx=4, pady=2)
+        cb.bind("<<ComboboxSelected>>", lambda e: self.on_layout_change())
+        self.tri_row = [dict(c) for c in (r.get("tri_row") or [])]
+        rowf = ttk.Frame(self.tri_frame)
+        rowf.grid(row=5, column=0, columnspan=4, sticky="w", padx=4, pady=(2, 4))
+        ttk.Button(rowf, text="Cubes in a row…", command=self.edit_row).pack(side="left")
+        self.row_info = ttk.Label(rowf, foreground="gray")
+        self.row_info.pack(side="left", padx=8)
+        self._row_summary()
 
         # MoonLight: which layers to switch when streaming starts and stops
         self.ml_frame = ttk.Frame(dev)
@@ -242,8 +256,6 @@ class ReceiverDialog(tk.Toplevel):
         row2.pack(anchor="w", pady=(4, 0))
         ttk.Radiobutton(row2, text="Clock / weather / stocks", value="info", variable=self.source_var,
                         command=self.on_source_change).pack(side="left")
-        ttk.Radiobutton(row2, text="Bluesky feed", value="bluesky", variable=self.source_var,
-                        command=self.on_source_change).pack(side="left", padx=(12, 0))
         ttk.Radiobutton(row2, text="Folder (rotate)", value="folder", variable=self.source_var,
                         command=self.on_source_change).pack(side="left", padx=(12, 0))
         self.info_settings = normalize_info(r.get("info"))
@@ -303,40 +315,6 @@ class ReceiverDialog(tk.Toplevel):
         self.folder_info.grid(row=3, column=0, columnspan=3, sticky="w", padx=8, pady=(0, 4))
         self.folder_var.trace_add("write", lambda *a: self.after_idle(self.count_folder))
         self.count_folder()
-
-        self.bsky_frame = ttk.Frame(med)
-        self.bsky_frame.grid(row=1, column=0, columnspan=3, sticky="w")
-        bf = self.bsky_frame
-        ttk.Label(bf, text="Bluesky account:").grid(row=0, column=0, sticky="w", **pad)
-        self.bsky_var = tk.StringVar(value=r.get("bsky_handle", ""))
-        ttk.Entry(bf, textvariable=self.bsky_var, width=24).grid(row=0, column=1, sticky="w", **pad)
-        ttk.Button(bf, text="Check", command=self.check_bluesky).grid(row=0, column=2, **pad)
-        row = ttk.Frame(bf)
-        row.grid(row=1, column=0, columnspan=3, sticky="w", **pad)
-        ttk.Label(row, text="Show the latest").pack(side="left")
-        self.bsky_count_var = tk.IntVar(value=r.get("bsky_count", 5))
-        ttk.Spinbox(row, from_=1, to=20, width=3, textvariable=self.bsky_count_var).pack(side="left", padx=4)
-        ttk.Label(row, text="posts,").pack(side="left")
-        self.bsky_secs_var = tk.IntVar(value=r.get("bsky_seconds", 10))
-        ttk.Spinbox(row, from_=3, to=120, width=4, textvariable=self.bsky_secs_var).pack(side="left", padx=4)
-        ttk.Label(row, text="seconds per photo").pack(side="left")
-        row = ttk.Frame(bf)
-        row.grid(row=2, column=0, columnspan=3, sticky="w", **pad)
-        self.bsky_today_var = tk.BooleanVar(value=r.get("bsky_today", True))
-        self.bsky_cap_var = tk.BooleanVar(value=r.get("bsky_captions", True))
-        self.bsky_vid_var = tk.BooleanVar(value=r.get("bsky_videos", True))
-        ttk.Checkbutton(row, text="Only today's (when there are any)", variable=self.bsky_today_var).pack(side="left")
-        ttk.Checkbutton(row, text="Captions", variable=self.bsky_cap_var).pack(side="left", padx=(10, 0))
-        ttk.Checkbutton(row, text="Play videos", variable=self.bsky_vid_var).pack(side="left", padx=(10, 0))
-        row = ttk.Frame(bf)
-        row.grid(row=3, column=0, columnspan=3, sticky="w", **pad)
-        ttk.Label(row, text="Fit:").pack(side="left")
-        ttk.Combobox(row, textvariable=self.fit_var, values=["contain", "cover", "stretch"],
-                     state="readonly", width=10).pack(side="left", padx=4)
-        self.bsky_info = ttk.Label(bf, foreground="gray", wraplength=380, justify="left",
-                                   text="Any public Bluesky account - e.g. weratedogs.com. New posts are "
-                                        "checked every 5 minutes; no Bluesky account needed.")
-        self.bsky_info.grid(row=4, column=0, columnspan=3, sticky="w", padx=8, pady=(0, 4))
 
         self.anim_frame = ttk.Frame(med)
         self.anim_frame.grid(row=2, column=0, columnspan=3, sticky="w")
@@ -501,28 +479,6 @@ class ReceiverDialog(tk.Toplevel):
             self.info_settings = dlg.result
             self.update_info_summary()
 
-    # ---------- Bluesky ----------
-    def check_bluesky(self):
-        handle = clean_handle(self.bsky_var.get())
-        if not handle:
-            self.bsky_info.config(text="Enter a Bluesky handle, e.g. weratedogs.com", foreground="red")
-            return
-        self.bsky_var.set(handle)
-
-        def done(res):
-            import datetime
-            name, posts = res
-            today = datetime.datetime.now().astimezone().date()
-            n_today = sum(1 for p in posts if p["created"] and p["created"].date() == today)
-            latest = posts[0]["text"][:90] if posts else ""
-            self.bsky_info.config(foreground="green", text=(
-                f"✓ {name}: {len(posts)} recent posts with photos or videos, {n_today} today."
-                + (f"\nLatest: {latest}" if latest else "")))
-            with BLUESKY.lock:                                 # use it straight away
-                BLUESKY.data[handle] = (time.time(), name, posts)
-        self._yt_background("Looking up the account…", lambda: fetch_bluesky(handle), done,
-                            label=self.bsky_info)
-
     # ---------- YouTube ----------
     def _yt_background(self, label_text, work, done, label=None):
         label = label or self.yt_info
@@ -579,17 +535,13 @@ class ReceiverDialog(tk.Toplevel):
             self.yt_frame.grid()
         else:
             self.yt_frame.grid_remove()
-        if self.source_var.get() == "bluesky":
-            self.bsky_frame.grid()
-        else:
-            self.bsky_frame.grid_remove()
         if self.source_var.get() == "folder":
             self.folder_frame.grid()
         else:
             self.folder_frame.grid_remove()
         if hasattr(self, "info_summary"):
             self.update_info_summary()
-        if self.source_var.get() in ("info", "bluesky", "folder"):
+        if self.source_var.get() in ("info", "folder"):
             self.file_frame.grid_remove()
             self.anim_frame.grid_remove()
             self.anim_panel.grid_remove()
@@ -712,6 +664,27 @@ class ReceiverDialog(tk.Toplevel):
     def tri_panels(self):
         return [[TRI_FACES.index(fv.get()), TRI_ROTATIONS.index(rv.get())] for fv, rv in self.tri_vars]
 
+    def tri_pitch(self):
+        return {v: k for k, v in self.PITCHES.items()}.get(self.pitch_var.get(), "2")
+
+    def tri_layout(self):
+        """Just the cube / row settings, as a receiver dict (for previews)."""
+        return normalize_receiver({"layout": "triumvirate", "tri_panels": self.tri_panels(),
+                                   "tri_pitch": self.tri_pitch(), "tri_row": self.tri_row})
+
+    def _row_summary(self):
+        n = len(self.tri_row)
+        self.row_info.config(text=f"This cube + {n} more, streamed as one canvas" if n else "Just this cube")
+
+    def edit_row(self):
+        dlg = CubeRowDialog(self, self.tri_row, self.tri_panels(), self.device_key(), self.tri_pitch(),
+                            self.ml_stream_var.get().strip() or "Stream")
+        self.wait_window(dlg)
+        if dlg.result is not None:
+            self.tri_row = dlg.result
+            self._row_summary()
+            self.on_layout_change()
+
     def on_device_change(self):
         if self.device_key() == "moonlight":
             self.ml_frame.grid()
@@ -722,7 +695,8 @@ class ReceiverDialog(tk.Toplevel):
         cube = self.layout_key() == "triumvirate"
         if cube:
             self.tri_frame.grid()
-            self.size_var.set(f"{TRI_CANVAS[0]}x{TRI_CANVAS[1]}")
+            w, h = canvas_size(self.tri_layout())
+            self.size_var.set(f"{w}x{h}")
             self.size_entry.state(["disabled"])
         else:
             self.tri_frame.grid_remove()
@@ -738,7 +712,7 @@ class ReceiverDialog(tk.Toplevel):
         if self.layout_key() != "triumvirate":
             return None
         try:
-            return get_mapper({"layout": "triumvirate", "tri_panels": self.tri_panels()})
+            return get_mapper(self.tri_layout())
         except Exception:
             return None
 
@@ -805,7 +779,7 @@ class ReceiverDialog(tk.Toplevel):
 
     def preview_size(self):
         if self.layout_key() == "triumvirate":
-            return TRI_CANVAS
+            return canvas_size(self.tri_layout())
         try:
             return parse_size(self.size_var.get())
         except ValueError:
@@ -834,7 +808,7 @@ class ReceiverDialog(tk.Toplevel):
             h, w = bgr.shape[:2]
             rgb = bgr[:, :, ::-1].tobytes()
             mapper = self.preview_mapper()
-            if mapper is not None and (w, h) == TRI_CANVAS:
+            if mapper is not None and (w, h) == self.preview_size():
                 rgb = mapper.masked(rgb)
             img = render_preview(rgb, (w, h), self.PREVIEW_PX)
             photo = ImageTk.PhotoImage(img)
@@ -1033,8 +1007,9 @@ class ReceiverDialog(tk.Toplevel):
                 fps = max(5, min(60, int(self.fps_var.get())))
             except (tk.TclError, ValueError):
                 raise ValueError("Frame rate must be a number between 5 and 60.")
-            size = parse_size(self.size_var.get())
             layout = self.layout_key()
+            # a cube (or row of cubes) works out its own canvas; keep a valid matrix size on file
+            size = TRI_CANVAS if layout == "triumvirate" else parse_size(self.size_var.get())
             if layout == "triumvirate" and len({f for f, _ in self.tri_panels()}) < 3:
                 raise ValueError("Each chain panel needs a different cube face (top, left and right).")
             device = self.device_key()
@@ -1064,13 +1039,6 @@ class ReceiverDialog(tk.Toplevel):
             if not 0.1 <= folder_min <= 1440:
                 messagebox.showerror(APP_NAME, "Change every: enter minutes between 0.1 and 1440.", parent=self)
                 return None
-        if source == "bluesky" and not clean_handle(self.bsky_var.get()):
-            messagebox.showerror(APP_NAME, "Enter a Bluesky handle, e.g. weratedogs.com", parent=self)
-            return None
-        try:
-            bsky_count, bsky_secs = int(self.bsky_count_var.get()), int(self.bsky_secs_var.get())
-        except (tk.TclError, ValueError):
-            bsky_count, bsky_secs = 5, 10
         if source == "youtube" and not re.match(r"https?://", yt_url):
             messagebox.showerror(APP_NAME, "Paste a YouTube link (starting with https://).", parent=self)
             return None
@@ -1086,10 +1054,6 @@ class ReceiverDialog(tk.Toplevel):
             "info": dict(self.info_settings),
             "folder": folder, "folder_minutes": folder_min or 5.0,
             "folder_order": self.folder_order_var.get(), "folder_subfolders": self.folder_sub_var.get(),
-            "bsky_handle": clean_handle(self.bsky_var.get()),
-            "bsky_count": bsky_count, "bsky_seconds": bsky_secs,
-            "bsky_today": self.bsky_today_var.get(), "bsky_captions": self.bsky_cap_var.get(),
-            "bsky_videos": self.bsky_vid_var.get(),
             "size": f"{size[0]}x{size[1]}",
             "fit": self.fit_var.get(),
             "brightness": int(self.bri_var.get()),
@@ -1106,9 +1070,139 @@ class ReceiverDialog(tk.Toplevel):
             "device": device,
             "layout": layout,
             "tri_panels": self.tri_panels(),
+            "tri_pitch": self.tri_pitch(),
+            "tri_row": self.tri_row,
             "ml_stream_layer": self.ml_stream_var.get().strip(),
             "ml_effects_layer": self.ml_effects_var.get().strip(),
         }
+
+
+class CubeRowDialog(tk.Toplevel):
+    """More LED Triumvirate cubes to the right of this one, corners facing you. They're
+    all streamed as one wide canvas laid out where each LED really is."""
+    DEVICES = {"wled": "WLED", "moonlight": "MoonLight"}
+    PITCHES = {"2": "P2", "2.5": "P2.5"}
+
+    def __init__(self, parent, row, first_panels, first_device, first_pitch, stream_layer):
+        super().__init__(parent)
+        self.title("Cubes in a row")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.result = None
+        self.first = {"tri_panels": first_panels, "device": first_device, "pitch": first_pitch}
+        self.stream_layer = stream_layer
+        self.cubes = [dict(c, tri_panels=[list(p) for p in c["tri_panels"]]) for c in row]
+        outer = ttk.Frame(self, padding=10)
+        outer.grid(sticky="nsew")
+        ttk.Label(outer, text="Cube 1 is the receiver you're editing (the left-most). Add the others left to right.\n"
+                              "Space = the gap between a cube's panels and the cube to its left, measured from the front.",
+                  foreground="gray", justify="left").grid(row=0, column=0, sticky="w", pady=(0, 6))
+        self.list = ttk.Frame(outer)
+        self.list.grid(row=1, column=0, sticky="ew")
+        bar = ttk.Frame(outer)
+        bar.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        ttk.Button(bar, text="+ Add a cube to the right", command=self.add).pack(side="left")
+        ttk.Button(bar, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(bar, text="OK", command=self.ok).pack(side="right", padx=6)
+        self.draw()
+        self.grab_set()
+
+    def draw(self):
+        for w in self.list.winfo_children():
+            w.destroy()
+        self.vars = []
+        if not self.cubes:
+            ttk.Label(self.list, text="No other cubes yet.").grid(row=0, column=0, sticky="w")
+        for i, c in enumerate(self.cubes):
+            f = ttk.LabelFrame(self.list, text=f"Cube {i + 2}")
+            f.grid(row=i, column=0, sticky="ew", pady=3)
+            v = {"host": tk.StringVar(value=c["host"]), "device": tk.StringVar(value=self.DEVICES[c["device"]]),
+                 "pitch": tk.StringVar(value=self.PITCHES[c["pitch"]]), "gap": tk.StringVar(value=f"{c['gap_mm']:g}"),
+                 "panels": [(tk.StringVar(value=TRI_FACES[fc]), tk.StringVar(value=TRI_ROTATIONS[rt]))
+                            for fc, rt in c["tri_panels"]]}
+            ttk.Label(f, text="IP:").grid(row=0, column=0, sticky="w", padx=4, pady=2)
+            ttk.Entry(f, textvariable=v["host"], width=16).grid(row=0, column=1, padx=4, pady=2)
+            ttk.Combobox(f, textvariable=v["device"], values=list(self.DEVICES.values()), state="readonly",
+                         width=10).grid(row=0, column=2, padx=4)
+            ttk.Combobox(f, textvariable=v["pitch"], values=list(self.PITCHES.values()), state="readonly",
+                         width=5).grid(row=0, column=3, padx=4)
+            ttk.Label(f, text="Space (mm):").grid(row=0, column=4, padx=(8, 2))
+            ttk.Entry(f, textvariable=v["gap"], width=6).grid(row=0, column=5, padx=4)
+            ttk.Button(f, text="Remove", command=lambda i=i: self.remove(i)).grid(row=0, column=6, padx=4)
+            wf = ttk.Frame(f)
+            wf.grid(row=1, column=0, columnspan=7, sticky="w", padx=4, pady=(0, 4))
+            ttk.Label(wf, text="Wiring:").pack(side="left")
+            for j, (fv, rv) in enumerate(v["panels"]):
+                ttk.Label(wf, text=f"  panel {j + 1}").pack(side="left")
+                ttk.Combobox(wf, textvariable=fv, values=TRI_FACES, state="readonly", width=6).pack(side="left", padx=2)
+                ttk.Combobox(wf, textvariable=rv, values=TRI_ROTATIONS, state="readonly", width=4).pack(side="left")
+            ttk.Button(wf, text="Set up MoonLight layer",
+                       command=lambda v=v: self.setup_ml(v)).pack(side="left", padx=(10, 0))
+            self.vars.append(v)
+
+    def read(self):
+        out = []
+        for i, v in enumerate(self.vars):
+            host = v["host"].get().strip()
+            if not host:
+                raise ValueError(f"Enter the IP address of cube {i + 2}, or remove it.")
+            try:
+                gap = float(v["gap"].get() or 0)
+                if gap < 0:
+                    raise ValueError
+            except ValueError:
+                raise ValueError(f"Cube {i + 2}: the space must be a number of millimetres (0 or more).")
+            panels = [[TRI_FACES.index(fv.get()), TRI_ROTATIONS.index(rv.get())] for fv, rv in v["panels"]]
+            if len({fc for fc, _ in panels}) < 3:
+                raise ValueError(f"Cube {i + 2}: each chain panel needs a different face.")
+            out.append({"host": host, "gap_mm": gap, "tri_panels": panels,
+                        "device": {t: k for k, t in self.DEVICES.items()}[v["device"].get()],
+                        "pitch": {t: k for k, t in self.PITCHES.items()}[v["pitch"].get()]})
+        return out
+
+    def _keep(self):
+        try:
+            self.cubes = self.read()
+        except ValueError:
+            pass
+
+    def add(self):
+        self._keep()
+        if len(self.cubes) >= 7:
+            messagebox.showinfo(APP_NAME, "Up to 8 cubes in a row.", parent=self)
+            return
+        prev = self.cubes[-1] if self.cubes else self.first
+        self.cubes.append({"host": "", "device": prev["device"], "pitch": prev["pitch"], "gap_mm": 0.0,
+                           "tri_panels": [list(p) for p in prev["tri_panels"]]})
+        self.draw()
+
+    def remove(self, i):
+        self._keep()
+        if i < len(self.cubes):
+            del self.cubes[i]
+        self.draw()
+
+    def setup_ml(self, v):
+        host = v["host"].get().strip()
+        if not host:
+            messagebox.showerror(APP_NAME, "Enter this cube's IP address first.", parent=self)
+            return
+        if not messagebox.askyesno(APP_NAME, f"Create (or fix) a layer called “{self.stream_layer}” on {host}?",
+                                   parent=self):
+            return
+        try:
+            ml_setup_stream_layer(host, self.stream_layer, "sender")
+            messagebox.showinfo(APP_NAME, f"“{self.stream_layer}” is ready on {host}.", parent=self)
+        except Exception as err:
+            messagebox.showerror(APP_NAME, f"MoonLight setup failed: {err}", parent=self)
+
+    def ok(self):
+        try:
+            self.result = self.read()
+        except ValueError as err:
+            messagebox.showerror(APP_NAME, str(err), parent=self)
+            return
+        self.destroy()
 
 
 class InfoDialog(tk.Toplevel):
@@ -1272,14 +1366,6 @@ class InfoDialog(tk.Toplevel):
         ttk.Label(ov, text="The strip shows what's ticked on the Screen tab: clock, temperature, next "
                            "calendar event, scores and stocks.", foreground="gray", wraplength=380,
                   justify="left").grid(row=7, column=0, sticky="w", padx=8)
-        row = ttk.Frame(ov)
-        row.grid(row=8, column=0, sticky="w", **pad)
-        ttk.Label(row, text="New Bluesky posts from:").pack(side="left")
-        self.alert_var = tk.StringVar(value=i["bsky_alert"])
-        ttk.Entry(row, textvariable=self.alert_var, width=22).pack(side="left", padx=6)
-        ttk.Label(ov, text="e.g. weratedogs.com - a post from the last 3 hours scrolls by in the strip. "
-                           "Leave empty for none.", foreground="gray", wraplength=380,
-                  justify="left").grid(row=9, column=0, sticky="w", padx=8)
 
         self.cube_vars = {}
         if cube:
@@ -1339,7 +1425,7 @@ class InfoDialog(tk.Toplevel):
         if self.cube_vars:
             d["cube_top_rot"] = int(self.rot_var.get().rstrip("°") or 0) // 90
         d.update(calendars=self.cal_text.get("1.0", "end"), agenda_mode=self.agenda_var.get(),
-                 bsky_alert=self.alert_var.get(), sports_teams=self.teams_var.get(),
+                 sports_teams=self.teams_var.get(),
                  movers=",".join(k for k, v in self.mover_vars.items() if v.get()),
                  movers_count=self._int(self.movers_n_var, 5),
                  sports=",".join(k for k, v in self.sport_vars.items() if v.get()))
@@ -1534,9 +1620,9 @@ class InfoDialog(tk.Toplevel):
 # --------------------------------------------------------------------------- #
 class App:
     PREVIEW_PX = 256
-    RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info", "bsky_handle", "bsky_count", "bsky_seconds", "bsky_today",
-                    "bsky_captions", "bsky_videos", "size", "fit", "source", "animation", "anim_params", "anim_fps",
-                    "device", "layout", "tri_panels", "ml_stream_layer", "ml_effects_layer")
+    RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info",
+                    "size", "fit", "source", "animation", "anim_params", "anim_fps",
+                    "device", "layout", "tri_panels", "tri_pitch", "tri_row", "ml_stream_layer", "ml_effects_layer")
 
     def __init__(self, root, instance_sock=None, start_minimized=False):
         self.root = root
@@ -1846,8 +1932,9 @@ class App:
         if not r or not rt or rt.streamer:
             return None
         try:
-            if not r["host"]:
-                raise ValueError("No IP address set.")
+            targets = stream_targets(r)
+            if not all(h for h, _, _ in targets):
+                raise ValueError("No IP address set" + (" for every cube." if len(targets) > 1 else "."))
             size = canvas_size(r)
             source = open_receiver_source(r, size)
             mapper = get_mapper(r)
@@ -1859,35 +1946,26 @@ class App:
             self.refresh_tree()
             return msg
 
-        host = r["host"]
-        moonlight = r["device"] == "moonlight"
         stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
 
-        def turn_on():
+        def turn_on(host, device):
             try:
-                # lor 0 = make sure a leftover "live override" doesn't hide the stream
-                wled_post_state(host, {"on": True} if moonlight else {"on": True, "lor": 0})
-            except Exception:
-                pass
-            if moonlight:
-                # MoonLight: show the stream layer alone, so the frame goes to the panels untouched
-                try:
-                    ml_switch_to_stream(host, stream_layer, effects_layer)
-                except Exception as err:
-                    rt.status = (f"MoonLight didn't switch layers ({err}) - check the layer names "
-                                 f"“{stream_layer}” / “{effects_layer}” in Edit")
-        threading.Thread(target=turn_on, daemon=True).start()
+                device_turn_on(host, device, stream_layer, effects_layer)
+            except RuntimeError as err:
+                rt.status = str(err)
+        for host, device, _ in targets:
+            threading.Thread(target=turn_on, args=(host, device), daemon=True).start()
 
         rt.frame_size = size
         rt.status = "Starting…"
         rt.started_by_schedule = from_schedule
-        rt.streamer = Streamer(host, source,
+        rt.streamer = Streamer(targets[0][0], source,
                                get_brightness=lambda r=r: r["brightness"],
                                on_frame=lambda data, rt=rt: setattr(rt, "latest_frame", data),
                                on_status=lambda text, rt=rt: (None if text.startswith("Streaming")
                                                               and rt.status.startswith("MoonLight")
                                                               else setattr(rt, "status", text)),
-                               mapper=mapper)
+                               targets=[(h, m) for h, _, m in targets], preview=mapper)
         rt.streamer.start()
         self.refresh_tree()
         self.on_select()
@@ -1905,35 +1983,19 @@ class App:
         rt.started_by_schedule = False
         rt.status = "Stopped"
         rt.latest_frame = None
-        host, turn_off = r["host"], r["stop_action"] == "off"
-        moonlight = r["device"] == "moonlight"
+        turn_off = r["stop_action"] == "off"
+        targets = [(h, d) for h, d, _ in stream_targets(r) if h]
         stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
-        if release and host:
+        if release and targets:
             def do_release():
                 streamer.join(timeout=2)                    # make sure no frame is still in flight
-                if moonlight:
-                    # MoonLight holds the last frame, so switch back to its own effects layer
-                    # (also when turning it off, so they're there when it's switched back on).
-                    for _ in range(3):
-                        try:
-                            ml_switch_to_effects(host, stream_layer, effects_layer)
-                            if turn_off:
-                                wled_post_state(host, {"on": False})
-                            break
-                        except Exception:
-                            time.sleep(1)
-                    return
-                # {"live": false} tells WLED the stream has ended, so it goes straight
-                # back to its own effects instead of staying in realtime mode.
-                state = {"live": False}
-                if turn_off:
-                    state["on"] = False
-                for _ in range(3):
-                    try:
-                        wled_post_state(host, state)
-                        break
-                    except Exception:
-                        time.sleep(1)
+                threads = [threading.Thread(target=device_release, daemon=True,
+                                            args=(h, d, turn_off, stream_layer, effects_layer))
+                           for h, d in targets]
+                for x in threads:
+                    x.start()
+                for x in threads:
+                    x.join()
             t = threading.Thread(target=do_release, daemon=True)
             t.start()
             self._release_threads = [x for x in self._release_threads if x.is_alive()] + [t]
