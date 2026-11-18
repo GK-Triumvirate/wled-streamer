@@ -677,8 +677,10 @@ class ReceiverDialog(tk.Toplevel):
         self.row_info.config(text=f"This cube + {n} more, streamed as one canvas" if n else "Just this cube")
 
     def edit_row(self):
+        known = [r for r in (self.app.receivers if self.app else [])
+                 if r.get("layout") == "triumvirate" and r.get("host") and r.get("id") != self.rid]
         dlg = CubeRowDialog(self, self.tri_row, self.tri_panels(), self.device_key(), self.tri_pitch(),
-                            self.ml_stream_var.get().strip() or "Stream")
+                            self.ml_stream_var.get().strip() or "Stream", known, self.host_var.get().strip())
         self.wait_window(dlg)
         if dlg.result is not None:
             self.tri_row = dlg.result
@@ -1083,9 +1085,13 @@ class CubeRowDialog(tk.Toplevel):
     DEVICES = {"wled": "WLED", "moonlight": "MoonLight"}
     PITCHES = {"2": "P2", "2.5": "P2.5"}
 
-    def __init__(self, parent, row, first_panels, first_device, first_pitch, stream_layer):
+    def __init__(self, parent, row, first_panels, first_device, first_pitch, stream_layer, known=(),
+                 first_host=""):
+        """known: the cube receivers you've already set up, to add with their settings."""
         super().__init__(parent)
         self.title("Cubes in a row")
+        self.known = {f"{r['name']} ({r['host']})": r for r in known}
+        self.first_host = first_host
         self.resizable(False, False)
         self.transient(parent)
         self.result = None
@@ -1101,7 +1107,14 @@ class CubeRowDialog(tk.Toplevel):
         self.list.grid(row=1, column=0, sticky="ew")
         bar = ttk.Frame(outer)
         bar.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-        ttk.Button(bar, text="+ Add a cube to the right", command=self.add).pack(side="left")
+        ttk.Button(bar, text="+ New cube", command=self.add).pack(side="left")
+        if self.known:
+            ttk.Label(bar, text="  or add one of your cubes:").pack(side="left")
+            self.pick_var = tk.StringVar()
+            pick = ttk.Combobox(bar, textvariable=self.pick_var, values=list(self.known), state="readonly",
+                                width=28)
+            pick.pack(side="left", padx=4)
+            pick.bind("<<ComboboxSelected>>", lambda e: self.add_known())
         ttk.Button(bar, text="Cancel", command=self.destroy).pack(side="right")
         ttk.Button(bar, text="OK", command=self.ok).pack(side="right", padx=6)
         self.draw()
@@ -1174,6 +1187,24 @@ class CubeRowDialog(tk.Toplevel):
         prev = self.cubes[-1] if self.cubes else self.first
         self.cubes.append({"host": "", "device": prev["device"], "pitch": prev["pitch"], "gap_mm": 0.0,
                            "tri_panels": [list(p) for p in prev["tri_panels"]]})
+        self.draw()
+
+    def add_known(self):
+        """Add a cube you've already set up as a receiver, with its IP, device, panels and wiring."""
+        r = self.known.get(self.pick_var.get())
+        self.pick_var.set("")
+        if not r:
+            return
+        self._keep()
+        hosts = [self.first_host] + [c["host"] for c in self.cubes]
+        if r["host"] in hosts:
+            messagebox.showinfo(APP_NAME, f"{r['name']} ({r['host']}) is already in this row.", parent=self)
+            return
+        if len(self.cubes) >= 7:
+            messagebox.showinfo(APP_NAME, "Up to 8 cubes in a row.", parent=self)
+            return
+        self.cubes.append({"host": r["host"], "device": r.get("device", "wled"), "pitch": r.get("tri_pitch", "2"),
+                           "gap_mm": 0.0, "tri_panels": [list(p) for p in r["tri_panels"]]})
         self.draw()
 
     def remove(self, i):
