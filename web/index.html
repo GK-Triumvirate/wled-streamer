@@ -166,7 +166,8 @@
         <div class="note">Cubes side by side, corners facing you, left to right (this cube is the left-most).
           They share one wide canvas laid out where each LED really is, so content flows from cube to cube.</div>
         <div id="rowCubes"></div>
-        <div class="row" style="margin-top:10px"><button class="btn" id="addCubeBtn">+ Add a cube to the right</button></div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="addCubeBtn">+ New cube</button></div>
+        <select class="in" id="addKnownCube" style="margin-top:8px" aria-label="Add one of your cubes"></select>
       </div>
       <div id="mlBox" hidden>
         <label class="f" for="fMlStream">Stream layer (holds Network Receive)</label>
@@ -613,7 +614,26 @@ $("addCubeBtn").onclick = () => {
                     tri_panels: JSON.parse(JSON.stringify(prev.tri_panels)) });
   renderRow(); prevIfAnim(300);
 };
+function knownCubes() {
+  return state.receivers.filter(r => r.layout === "triumvirate" && r.host && r.id !== edId);
+}
+$("addKnownCube").onchange = () => {
+  const r = state.receivers.find(x => x.id === $("addKnownCube").value);
+  $("addKnownCube").value = "";
+  if (!r) return;
+  const hosts = [$("fHost").value.trim(), ...ed.tri_row.map(c => c.host)];
+  if (hosts.includes(r.host)) { toast(`${r.name} is already in this row.`, 1); return; }
+  if (ed.tri_row.length >= 7) { toast("Up to 8 cubes in a row.", 1); return; }
+  // copy the cube's own settings: IP, device, panels and wiring
+  ed.tri_row.push({ host: r.host, device: r.device || "wled", pitch: r.tri_pitch || "2", gap_mm: 0,
+                    tri_panels: JSON.parse(JSON.stringify(r.tri_panels)) });
+  renderRow(); prevIfAnim(300); toast("Added " + r.name);
+};
 function renderRow() {
+  const known = knownCubes(), pick = $("addKnownCube");
+  pick.hidden = !known.length;
+  pick.innerHTML = `<option value="">Or add one of your cubes…</option>` +
+    known.map(r => `<option value="${esc(r.id)}">${esc(r.name)} (${esc(r.host)})</option>`).join("");
   const box = $("rowCubes"); box.innerHTML = "";
   const opts = (list, v) => list.map(([val, t]) => `<option value="${val}"${String(val) === String(v) ? " selected" : ""}>${t}</option>`).join("");
   ed.tri_row.forEach((c, i) => {

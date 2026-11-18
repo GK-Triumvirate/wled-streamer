@@ -230,7 +230,9 @@ A row of cubes as one canvas
   (desktop) or "More cubes in a row" (phone page) to add the others, left to
   right, each with its IP, device (WLED or MoonLight), panels (P2 or P2.5),
   wiring, and the space between it and the cube to its left (mm, measured
-  from the front).
+  from the front). Cubes you already have as receivers can be picked from
+  "add one of your cubes" - their IP, device, panels and wiring are copied
+  over, so only the spacing is left to set.
   Content is drawn on one wide canvas laid out the way you see the row: each
   cube is its hexagon, at its real size and spacing, bottoms lined up. Each
   LED shows the canvas pixel where it really sits, so video, animations and
