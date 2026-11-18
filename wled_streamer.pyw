@@ -144,6 +144,7 @@ class ReceiverDialog(tk.Toplevel):
     DEVICES = {"wled": "WLED", "moonlight": "MoonLight (MoonModules)"}
     LAYOUTS = {"matrix": "Plain matrix", "triumvirate": "LED Triumvirate cube"}
     PITCHES = {"2": "P2 (128 mm faces)", "2.5": "P2.5 (160 mm faces)"}
+    MAPPINGS = {"app": "This app (chain order)", "ledmap": "The device (WLED ledmap)"}
 
     def __init__(self, parent, receiver, title, app=None, rid=None):
         super().__init__(parent)
@@ -210,9 +211,18 @@ class ReceiverDialog(tk.Toplevel):
                           state="readonly", width=18)
         cb.grid(row=4, column=1, columnspan=3, sticky="w", padx=4, pady=2)
         cb.bind("<<ComboboxSelected>>", lambda e: self.on_layout_change())
+        ttk.Label(self.tri_frame, text="Folded by:").grid(row=5, column=0, sticky="w", padx=4, pady=2)
+        self.mapping_var = tk.StringVar(value=self.MAPPINGS[r.get("tri_mapping", "app")])
+        cb = ttk.Combobox(self.tri_frame, textvariable=self.mapping_var, values=list(self.MAPPINGS.values()),
+                          state="readonly", width=24)
+        cb.grid(row=5, column=1, columnspan=3, sticky="w", padx=4, pady=2)
+        cb.bind("<<ComboboxSelected>>", lambda e: self.on_layout_change())
+        ttk.Label(self.tri_frame, text="“The device”: a WLED cube whose ledmap folds a 128x128 picture onto\n"
+                                       "the faces (chain panels above are then ignored).",
+                  foreground="gray", justify="left").grid(row=6, column=0, columnspan=4, sticky="w", padx=4)
         self.tri_row = [dict(c) for c in (r.get("tri_row") or [])]
         rowf = ttk.Frame(self.tri_frame)
-        rowf.grid(row=5, column=0, columnspan=4, sticky="w", padx=4, pady=(2, 4))
+        rowf.grid(row=7, column=0, columnspan=4, sticky="w", padx=4, pady=(2, 4))
         ttk.Button(rowf, text="Cubes in a row…", command=self.edit_row).pack(side="left")
         self.row_info = ttk.Label(rowf, foreground="gray")
         self.row_info.pack(side="left", padx=8)
@@ -667,20 +677,27 @@ class ReceiverDialog(tk.Toplevel):
     def tri_pitch(self):
         return {v: k for k, v in self.PITCHES.items()}.get(self.pitch_var.get(), "2")
 
+    def tri_mapping(self):
+        return {v: k for k, v in self.MAPPINGS.items()}.get(self.mapping_var.get(), "app")
+
     def tri_layout(self):
         """Just the cube / row settings, as a receiver dict (for previews)."""
         return normalize_receiver({"layout": "triumvirate", "tri_panels": self.tri_panels(),
-                                   "tri_pitch": self.tri_pitch(), "tri_row": self.tri_row})
+                                   "tri_pitch": self.tri_pitch(), "tri_mapping": self.tri_mapping(),
+                                   "tri_row": self.tri_row})
 
     def _row_summary(self):
         n = len(self.tri_row)
         self.row_info.config(text=f"This cube + {n} more, streamed as one canvas" if n else "Just this cube")
 
     def edit_row(self):
+        # your cubes: Triumvirate receivers, and 128x128 matrix receivers (WLED cubes with a ledmap)
         known = [r for r in (self.app.receivers if self.app else [])
-                 if r.get("layout") == "triumvirate" and r.get("host") and r.get("id") != self.rid]
+                 if r.get("host") and r.get("id") != self.rid
+                 and (r.get("layout") == "triumvirate" or r.get("size") == "128x128")]
         dlg = CubeRowDialog(self, self.tri_row, self.tri_panels(), self.device_key(), self.tri_pitch(),
-                            self.ml_stream_var.get().strip() or "Stream", known, self.host_var.get().strip())
+                            self.ml_stream_var.get().strip() or "Stream", known, self.host_var.get().strip(),
+                            self.tri_mapping())
         self.wait_window(dlg)
         if dlg.result is not None:
             self.tri_row = dlg.result
@@ -1073,6 +1090,7 @@ class ReceiverDialog(tk.Toplevel):
             "layout": layout,
             "tri_panels": self.tri_panels(),
             "tri_pitch": self.tri_pitch(),
+            "tri_mapping": self.tri_mapping(),
             "tri_row": self.tri_row,
             "ml_stream_layer": self.ml_stream_var.get().strip(),
             "ml_effects_layer": self.ml_effects_var.get().strip(),
@@ -1084,9 +1102,10 @@ class CubeRowDialog(tk.Toplevel):
     all streamed as one wide canvas laid out where each LED really is."""
     DEVICES = {"wled": "WLED", "moonlight": "MoonLight"}
     PITCHES = {"2": "P2", "2.5": "P2.5"}
+    MAPPINGS = {"app": "folded by this app", "ledmap": "folded by WLED ledmap"}
 
     def __init__(self, parent, row, first_panels, first_device, first_pitch, stream_layer, known=(),
-                 first_host=""):
+                 first_host="", first_mapping="app"):
         """known: the cube receivers you've already set up, to add with their settings."""
         super().__init__(parent)
         self.title("Cubes in a row")
@@ -1095,7 +1114,8 @@ class CubeRowDialog(tk.Toplevel):
         self.resizable(False, False)
         self.transient(parent)
         self.result = None
-        self.first = {"tri_panels": first_panels, "device": first_device, "pitch": first_pitch}
+        self.first = {"tri_panels": first_panels, "device": first_device, "pitch": first_pitch,
+                      "mapping": first_mapping}
         self.stream_layer = stream_layer
         self.cubes = [dict(c, tri_panels=[list(p) for p in c["tri_panels"]]) for c in row]
         outer = ttk.Frame(self, padding=10)
@@ -1131,6 +1151,7 @@ class CubeRowDialog(tk.Toplevel):
             f.grid(row=i, column=0, sticky="ew", pady=3)
             v = {"host": tk.StringVar(value=c["host"]), "device": tk.StringVar(value=self.DEVICES[c["device"]]),
                  "pitch": tk.StringVar(value=self.PITCHES[c["pitch"]]), "gap": tk.StringVar(value=f"{c['gap_mm']:g}"),
+                 "mapping": tk.StringVar(value=self.MAPPINGS[c.get("mapping", "app")]),
                  "panels": [(tk.StringVar(value=TRI_FACES[fc]), tk.StringVar(value=TRI_ROTATIONS[rt]))
                             for fc, rt in c["tri_panels"]]}
             ttk.Label(f, text="IP:").grid(row=0, column=0, sticky="w", padx=4, pady=2)
@@ -1144,6 +1165,8 @@ class CubeRowDialog(tk.Toplevel):
             ttk.Button(f, text="Remove", command=lambda i=i: self.remove(i)).grid(row=0, column=6, padx=4)
             wf = ttk.Frame(f)
             wf.grid(row=1, column=0, columnspan=7, sticky="w", padx=4, pady=(0, 4))
+            ttk.Combobox(wf, textvariable=v["mapping"], values=list(self.MAPPINGS.values()), state="readonly",
+                         width=20).pack(side="left", padx=(0, 8))
             ttk.Label(wf, text="Wiring:").pack(side="left")
             for j, (fv, rv) in enumerate(v["panels"]):
                 ttk.Label(wf, text=f"  panel {j + 1}").pack(side="left")
@@ -1169,6 +1192,7 @@ class CubeRowDialog(tk.Toplevel):
             if len({fc for fc, _ in panels}) < 3:
                 raise ValueError(f"Cube {i + 2}: each chain panel needs a different face.")
             out.append({"host": host, "gap_mm": gap, "tri_panels": panels,
+                        "mapping": {t: k for k, t in self.MAPPINGS.items()}[v["mapping"].get()],
                         "device": {t: k for k, t in self.DEVICES.items()}[v["device"].get()],
                         "pitch": {t: k for k, t in self.PITCHES.items()}[v["pitch"].get()]})
         return out
@@ -1186,6 +1210,7 @@ class CubeRowDialog(tk.Toplevel):
             return
         prev = self.cubes[-1] if self.cubes else self.first
         self.cubes.append({"host": "", "device": prev["device"], "pitch": prev["pitch"], "gap_mm": 0.0,
+                           "mapping": prev.get("mapping", "app"),
                            "tri_panels": [list(p) for p in prev["tri_panels"]]})
         self.draw()
 
@@ -1203,8 +1228,11 @@ class CubeRowDialog(tk.Toplevel):
         if len(self.cubes) >= 7:
             messagebox.showinfo(APP_NAME, "Up to 8 cubes in a row.", parent=self)
             return
+        cube = r.get("layout") == "triumvirate"
         self.cubes.append({"host": r["host"], "device": r.get("device", "wled"), "pitch": r.get("tri_pitch", "2"),
-                           "gap_mm": 0.0, "tri_panels": [list(p) for p in r["tri_panels"]]})
+                           "gap_mm": 0.0, "tri_panels": [list(p) for p in r["tri_panels"]],
+                           # a 128x128 matrix receiver is a cube whose ledmap does the folding
+                           "mapping": r.get("tri_mapping", "app") if cube else "ledmap"})
         self.draw()
 
     def remove(self, i):
@@ -1653,7 +1681,7 @@ class App:
     PREVIEW_PX = 256
     RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info",
                     "size", "fit", "source", "animation", "anim_params", "anim_fps",
-                    "device", "layout", "tri_panels", "tri_pitch", "tri_row", "ml_stream_layer", "ml_effects_layer")
+                    "device", "layout", "tri_panels", "tri_pitch", "tri_mapping", "tri_row", "ml_stream_layer", "ml_effects_layer")
 
     def __init__(self, root, instance_sock=None, start_minimized=False):
         self.root = root

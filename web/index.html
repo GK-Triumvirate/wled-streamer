@@ -162,6 +162,12 @@
           <option value="2">P2 (128 mm faces)</option>
           <option value="2.5">P2.5 (160 mm faces)</option>
         </select>
+        <label class="f" for="fMapping">Folded onto the faces by</label>
+        <select class="in" id="fMapping">
+          <option value="app">This app (chain order)</option>
+          <option value="ledmap">The device (WLED ledmap, 128x128)</option>
+        </select>
+        <div class="note">“The device”: a WLED cube whose ledmap folds a 128x128 picture onto its faces (the chain panels above are then ignored).</div>
         <label class="f">More cubes in a row</label>
         <div class="note">Cubes side by side, corners facing you, left to right (this cube is the left-most).
           They share one wide canvas laid out where each LED really is, so content flows from cube to cube.</div>
@@ -497,7 +503,7 @@ function pollFrames() {
 const DEFAULTS = { name: "", host: "", file: "", size: "128x128", fit: "contain", brightness: 100, stop_action: "effects",
   schedule_enabled: false, on_time: "18:00", off_time: "23:00", days: [true, true, true, true, true, true, true],
   stream_on_launch: false, source: "animation", animation: "plasma.py", anim_params: {}, anim_fps: 30,
-  device: "wled", layout: "matrix", tri_panels: [[1, 3], [0, 0], [2, 2]], tri_pitch: "2", tri_row: [], ml_stream_layer: "Stream", ml_effects_layer: "Layer",
+  device: "wled", layout: "matrix", tri_panels: [[1, 3], [0, 0], [2, 2]], tri_pitch: "2", tri_mapping: "app", tri_row: [], ml_stream_layer: "Stream", ml_effects_layer: "Layer",
   info: {}, folder: "", folder_minutes: 5, folder_order: "order", folder_subfolders: false };
 const FACES = ["Top", "Left", "Right"], ROTS = ["0°", "90°", "180°", "270°"];
 
@@ -521,6 +527,7 @@ async function openEditor(id) {
   $("mlNote").textContent = ""; $("mlLayers").innerHTML = "";
   if (!ed.tri_row) ed.tri_row = [];
   $("fPitch").value = ed.tri_pitch || "2";
+  $("fMapping").value = ed.tri_mapping || "app";
   layoutPicked = !!r; renderTri(); renderRow(); showDevice();
   $("fFolder").value = ed.folder || ""; $("fFolderMin").value = ed.folder_minutes; setSeg("folderOrder", ed.folder_order);
   $("fFolderSub").checked = ed.folder_subfolders; $("folderNote").className = "note";
@@ -607,15 +614,18 @@ function renderTri() {
 }
 const prevIfAnim = (d) => { if (ed.source === "animation") restartPreview(d); };
 $("fPitch").onchange = () => { ed.tri_pitch = $("fPitch").value; prevIfAnim(300); };
+$("fMapping").onchange = () => { ed.tri_mapping = $("fMapping").value; prevIfAnim(300); };
 $("addCubeBtn").onclick = () => {
   if (ed.tri_row.length >= 7) { toast("Up to 8 cubes in a row.", 1); return; }
-  const prev = ed.tri_row.length ? ed.tri_row[ed.tri_row.length - 1] : { device: ed.device, pitch: ed.tri_pitch, tri_panels: ed.tri_panels };
+  const prev = ed.tri_row.length ? ed.tri_row[ed.tri_row.length - 1] : { device: ed.device, pitch: ed.tri_pitch, mapping: ed.tri_mapping, tri_panels: ed.tri_panels };
   ed.tri_row.push({ host: "", device: prev.device, pitch: prev.pitch || "2", gap_mm: 0,
+                    mapping: prev.mapping || prev.tri_mapping || "app",
                     tri_panels: JSON.parse(JSON.stringify(prev.tri_panels)) });
   renderRow(); prevIfAnim(300);
 };
 function knownCubes() {
-  return state.receivers.filter(r => r.layout === "triumvirate" && r.host && r.id !== edId);
+  // Triumvirate receivers, and 128x128 matrix receivers (WLED cubes whose ledmap folds the picture)
+  return state.receivers.filter(r => r.host && r.id !== edId && (r.layout === "triumvirate" || r.size === "128x128"));
 }
 $("addKnownCube").onchange = () => {
   const r = state.receivers.find(x => x.id === $("addKnownCube").value);
@@ -626,6 +636,7 @@ $("addKnownCube").onchange = () => {
   if (ed.tri_row.length >= 7) { toast("Up to 8 cubes in a row.", 1); return; }
   // copy the cube's own settings: IP, device, panels and wiring
   ed.tri_row.push({ host: r.host, device: r.device || "wled", pitch: r.tri_pitch || "2", gap_mm: 0,
+                    mapping: r.layout === "triumvirate" ? (r.tri_mapping || "app") : "ledmap",
                     tri_panels: JSON.parse(JSON.stringify(r.tri_panels)) });
   renderRow(); prevIfAnim(300); toast("Added " + r.name);
 };
@@ -645,6 +656,7 @@ function renderRow() {
       `<div class="row" style="margin-top:8px;flex-wrap:nowrap">` +
       `<select class="in cd" aria-label="Cube ${i + 2} device">${opts([["wled", "WLED"], ["moonlight", "MoonLight"]], c.device)}</select>` +
       `<select class="in cp" aria-label="Cube ${i + 2} panels">${opts([["2", "P2"], ["2.5", "P2.5"]], c.pitch)}</select></div>` +
+      `<select class="in cm" style="margin-top:8px" aria-label="Cube ${i + 2} folding">${opts([["app", "Folded by this app"], ["ledmap", "Folded by WLED ledmap"]], c.mapping || "app")}</select>` +
       `<label class="f">Space from the cube to its left (mm, seen from the front)</label>` +
       `<input class="in cg" type="number" min="0" step="1" inputmode="decimal" value="${c.gap_mm || 0}">` +
       `<details style="margin-top:8px"><summary style="color:var(--dim);font-size:14px">Panel wiring</summary><div class="cw"></div></details>` +
@@ -654,6 +666,7 @@ function renderRow() {
     d.querySelector(".ch").oninput = (e) => { c.host = e.target.value.trim(); };
     d.querySelector(".cd").onchange = (e) => { c.device = e.target.value; d.querySelector(".cml").hidden = c.device !== "moonlight"; };
     d.querySelector(".cp").onchange = (e) => { c.pitch = e.target.value; prevIfAnim(300); };
+    d.querySelector(".cm").onchange = (e) => { c.mapping = e.target.value; prevIfAnim(300); };
     d.querySelector(".cg").onchange = (e) => { c.gap_mm = Math.max(0, +e.target.value || 0); prevIfAnim(300); };
     const cw = d.querySelector(".cw");
     c.tri_panels.forEach((p, j) => {
@@ -850,7 +863,7 @@ function restartPreview(delay) {
     try {
       const r = await api("POST", "/api/preview", { animation: ed.animation, params: curParams(), size: $("fSize").value || "128x128",
                                                     layout: ed.layout, tri_panels: ed.tri_panels,
-                                                    tri_pitch: ed.tri_pitch, tri_row: ed.tri_row });
+                                                    tri_pitch: ed.tri_pitch, tri_mapping: ed.tri_mapping, tri_row: ed.tri_row });
       previewSid = r.id; tickPreview(r.id);
     } catch (e) { $("animAbout").textContent = "Preview: " + e.message; }
   }, delay || 0);
@@ -955,7 +968,7 @@ async function ipPreview() {
   try {
     const r = await api("POST", "/api/info/preview", { info: readInfo(), size: $("fSize").value || "128x128",
                                                        layout: $("fLayout").value, mode: ipMode, tri_panels: ed.tri_panels,
-                                                       tri_pitch: ed.tri_pitch, tri_row: ed.tri_row });
+                                                       tri_pitch: ed.tri_pitch, tri_mapping: ed.tri_mapping, tri_row: ed.tri_row });
     ipSid = r.id; ipTick(r.id);
   } catch (e) { $("ipCap").textContent = "Preview: " + e.message; }
 }

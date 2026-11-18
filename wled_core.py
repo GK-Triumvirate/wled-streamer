@@ -65,6 +65,8 @@ RECEIVER_DEFAULTS = {
     "device": "wled",             # "wled" or "moonlight"
     "layout": "matrix",           # "matrix" (plain W x H) or "triumvirate" (LED Triumvirate cube)
     "tri_panels": [[1, 3], [0, 0], [2, 2]],   # per chain panel: [face, rotation]; faces top/left/right
+    "tri_mapping": "app",         # who folds the 128x128 picture onto the faces: "app" (sent in chain
+                                  # order) or "ledmap" (the device's own WLED ledmap; sent as 128x128)
     "tri_pitch": "2",             # cube panel pitch in mm: "2" (P2, 128 mm faces) or "2.5" (P2.5, 160 mm)
     "tri_row": [],                # more cubes to the right, corners facing you, streamed as one canvas:
                                   # [{"host", "device", "tri_panels", "pitch", "gap_mm"}, ...]
@@ -2224,6 +2226,31 @@ class TriumvirateMapper:
         return px.tobytes()
 
 
+class TriCanvasMapper:
+    """A cube whose device folds the picture itself (a WLED ledmap): it's sent its own
+    128x128 hexagon picture, cut out of the shared canvas (and resized for a P2.5 cube)."""
+
+    def __init__(self, canvas=TRI_CANVAS, x0=0, y0=0, scale=1.0):
+        self.np = np
+        self.canvas = canvas
+        k = np.arange(TRI_CANVAS[0])
+        xs = np.clip(x0 + np.floor((k + 0.5) * scale).astype(np.int64), 0, canvas[0] - 1)
+        ys = np.clip(y0 + np.floor((k + 0.5) * scale).astype(np.int64), 0, canvas[1] - 1)
+        self.index = (ys[:, None] * canvas[0] + xs[None, :]).ravel()
+        # what shows: the cube's hexagon (any wiring covers the same faces)
+        self.covered = TriumvirateMapper(RECEIVER_DEFAULTS["tri_panels"], canvas, x0, y0, scale).covered
+        self.leds = self.index.size
+
+    def to_wiring(self, canvas):
+        px = np.frombuffer(canvas, np.uint8).reshape(-1, 3)
+        return px[self.index].tobytes()
+
+    def masked(self, canvas):
+        px = np.frombuffer(canvas, np.uint8).reshape(-1, 3).copy()
+        px[~self.covered] = 0
+        return px.tobytes()
+
+
 class TriGeometry:
     """A row of LED Triumvirate cubes side by side, corners facing you, as one canvas.
 
@@ -2249,7 +2276,8 @@ class TriGeometry:
             x += TRI_CANVAS[0] * sc
         self.size = (int(round(x)), h)
         self.n = len(cubes)
-        self.mappers = [TriumvirateMapper(c["tri_panels"], self.size, x0, y0, sc)
+        self.mappers = [TriCanvasMapper(self.size, x0, y0, sc) if c.get("mapping") == "ledmap"
+                        else TriumvirateMapper(c["tri_panels"], self.size, x0, y0, sc)
                         for c, (x0, y0, sc) in zip(cubes, places)]
         self.faces = []
         for x0, y0, sc in places:
@@ -2287,7 +2315,7 @@ def tri_row_cubes(r):
     first, then the extra cubes in tri_row. Each: host, device, tri_panels, pitch, gap_mm."""
     first = {"host": r.get("host", ""), "device": r.get("device", "wled"),
              "tri_panels": r.get("tri_panels") or RECEIVER_DEFAULTS["tri_panels"],
-             "pitch": r.get("tri_pitch", "2"), "gap_mm": 0}
+             "pitch": r.get("tri_pitch", "2"), "mapping": r.get("tri_mapping", "app"), "gap_mm": 0}
     if r.get("layout") != "triumvirate":
         return [first]
     return [first] + [c for c in (r.get("tri_row") or []) if isinstance(c, dict)]
@@ -2295,8 +2323,8 @@ def tri_row_cubes(r):
 
 def get_geometry(r):
     cubes = tri_row_cubes(r)
-    key = tuple((tuple(tuple(p) for p in c["tri_panels"]), str(c.get("pitch")), float(c.get("gap_mm") or 0))
-                for c in cubes)
+    key = tuple((tuple(tuple(p) for p in c["tri_panels"]), str(c.get("pitch")), float(c.get("gap_mm") or 0),
+                 c.get("mapping", "app")) for c in cubes)
     if key not in _geo_cache:
         _geo_cache[key] = TriGeometry(cubes)
     return _geo_cache[key]
@@ -2309,6 +2337,10 @@ def get_mapper(r):
         return None
     if tri_row_cubes(r)[1:]:
         return get_geometry(r)
+    if r.get("tri_mapping") == "ledmap":
+        if "ledmap" not in _tri_cache:
+            _tri_cache["ledmap"] = TriCanvasMapper()
+        return _tri_cache["ledmap"]
     key = tuple(tuple(p) for p in r["tri_panels"])
     if key not in _tri_cache:
         _tri_cache[key] = TriumvirateMapper(r["tri_panels"])
@@ -2605,6 +2637,7 @@ def normalize_receiver(r, index=0):
     if str(out["tri_pitch"]) not in TRI_PITCHES:
         out["tri_pitch"] = "2"
     out["tri_pitch"] = str(out["tri_pitch"])
+    out["tri_mapping"] = "ledmap" if out.get("tri_mapping") == "ledmap" else "app"
     out["tri_row"] = normalize_tri_row(out.get("tri_row"))
     out["ml_stream_layer"] = str(out["ml_stream_layer"] or "Stream").strip() or "Stream"
     out["ml_effects_layer"] = str(out["ml_effects_layer"] or "").strip()
@@ -2621,7 +2654,8 @@ def normalize_tri_row(row):
             continue
         cube = {"host": str(c.get("host") or "").strip(),
                 "device": c.get("device") if c.get("device") in ("wled", "moonlight") else "wled",
-                "pitch": str(c.get("pitch")) if str(c.get("pitch")) in TRI_PITCHES else "2"}
+                "pitch": str(c.get("pitch")) if str(c.get("pitch")) in TRI_PITCHES else "2",
+                "mapping": "ledmap" if c.get("mapping") == "ledmap" else "app"}
         try:
             cube["gap_mm"] = round(max(0.0, min(2000.0, float(c.get("gap_mm") or 0))), 1)
         except (TypeError, ValueError):
