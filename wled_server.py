@@ -128,7 +128,7 @@ def resolve_calendars(info):
 MAX_UPLOAD = 1024 * 1024 * 1024          # 1 GB
 RESTART_KEYS = ("host", "file", "youtube_url", "folder", "folder_minutes", "folder_order", "folder_subfolders", "info",
                 "size", "fit", "source", "animation", "anim_params", "anim_fps",
-                "device", "layout", "tri_panels", "tri_pitch", "tri_row", "ml_stream_layer", "ml_effects_layer")
+                "device", "layout", "tri_panels", "tri_pitch", "tri_mapping", "tri_row", "ml_stream_layer", "ml_effects_layer")
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()\-]+")
 
 
@@ -907,7 +907,8 @@ class Handler(BaseHTTPRequestHandler):
         cube = d.get("layout") == "triumvirate"
         if cube:
             r = core.normalize_receiver({"layout": "triumvirate", "tri_panels": d.get("tri_panels"),
-                                         "tri_pitch": d.get("tri_pitch"), "tri_row": d.get("tri_row")})
+                                         "tri_pitch": d.get("tri_pitch"), "tri_mapping": d.get("tri_mapping"),
+                                         "tri_row": d.get("tri_row")})
             size = core.canvas_size(r)
             if r["tri_row"]:
                 cube = core.get_geometry(r)
@@ -957,7 +958,8 @@ class Handler(BaseHTTPRequestHandler):
         mapper = None
         if d.get("layout") == "triumvirate":
             r = core.normalize_receiver({"layout": "triumvirate", "tri_panels": d.get("tri_panels"),
-                                         "tri_pitch": d.get("tri_pitch"), "tri_row": d.get("tri_row")})
+                                         "tri_pitch": d.get("tri_pitch"), "tri_mapping": d.get("tri_mapping"),
+                                         "tri_row": d.get("tri_row")})
             size, mapper = core.canvas_size(r), core.get_mapper(r)
         else:
             size = core.parse_size(d.get("size") or "128x128")

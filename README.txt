@@ -233,6 +233,11 @@ A row of cubes as one canvas
   from the front). Cubes you already have as receivers can be picked from
   "add one of your cubes" - their IP, device, panels and wiring are copied
   over, so only the spacing is left to set.
+  Cubes running WLED with a ledmap (set up as a 128x128 "Plain matrix", or as
+  a cube with "Folded by: the device") join a row too: they're sent their own
+  128x128 hexagon picture and their ledmap does the folding. 128x128 matrix
+  receivers are listed under "add one of your cubes" as such cubes. P2 and
+  P2.5 cubes can be mixed; set each one's panels.
   Content is drawn on one wide canvas laid out the way you see the row: each
   cube is its hexagon, at its real size and spacing, bottoms lined up. Each
   LED shows the canvas pixel where it really sits, so video, animations and
