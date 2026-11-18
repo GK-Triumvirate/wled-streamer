@@ -19,9 +19,9 @@ Web server on Windows Server  (control from your phone)
 Recommended: a single .exe, so the server doesn't need Python.
 
 1. On any Windows PC that has Python (your desktop is fine), in this folder,
-   double-click  build_server_exe.bat . It makes  WLEDStreamerServer.exe .
-2. Copy  WLEDStreamerServer.exe  and  install_server.ps1  to a folder on the
-   server (both files together).
+   double-click  build_server_exe.bat . It makes  dist\WLEDStreamerServer.exe
+   and puts a copy of  install_server.ps1  next to it.
+2. Copy both files from the "dist" folder to a folder on the server.
 3. On the server, open PowerShell as Administrator in that folder and run:
        powershell -ExecutionPolicy Bypass -File .\install_server.ps1
    Options:  -Port 8080   -Password "something"   -AllNetworks   -Uninstall
@@ -64,8 +64,8 @@ Upgrading a server that's already installed
   Your receivers, schedules, uploaded media and your own animations live in
   C:\ProgramData\WLEDStreamer and are kept. Only the program is replaced.
   1. On the PC with Python, in the NEW folder, double-click
-     build_server_exe.bat  to make a new  WLEDStreamerServer.exe .
-  2. Copy the new  WLEDStreamerServer.exe  and  install_server.ps1  to the
+     build_server_exe.bat  to make a new  dist\WLEDStreamerServer.exe .
+  2. Copy the new  WLEDStreamerServer.exe  and  install_server.ps1  from "dist" to the
      server (over the old copies, or into a fresh folder).
   3. On the server, PowerShell as Administrator, in that folder, run the
      installer again WITH THE SAME OPTIONS you used the first time, e.g.

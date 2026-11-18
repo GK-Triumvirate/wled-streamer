@@ -6,7 +6,8 @@ python -m pip install --upgrade pillow opencv-python pystray pyinstaller yt-dlp 
 if errorlevel 1 goto :fail
 
 python -m PyInstaller --noconfirm --onefile --windowed --name WLEDStreamer ^
-  --add-data "animations;animations" --collect-submodules yt_dlp ^
+  --distpath dist --workpath build\desktop --specpath build\desktop ^
+  --add-data "%CD%\animations;animations" --collect-submodules yt_dlp ^
   --collect-all icalendar --collect-all recurring_ical_events --collect-all x_wr_timezone --collect-data tzdata ^
   --hidden-import pystray._win32 --hidden-import PIL._tkinter_finder --hidden-import numpy --hidden-import cv2 ^
   --hidden-import hashlib --hidden-import shutil --hidden-import random --hidden-import traceback ^
