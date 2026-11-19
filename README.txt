@@ -172,7 +172,8 @@ Folder playlist (rotate through a folder)
 -----------------------------------------
 Phone page, Content "Folder": leave "Folder on the server" empty to rotate
 through everything you've uploaded, or type a folder path on the server
-(e.g. D:\LED\GIFs). "Check folder" shows what it found. For safety the phone
+(e.g. D:\LED\GIFs), or on the phone page tap "Choose…" to tap through the
+approved folders and "Use this folder". "Check folder" shows what it found. For safety the phone
 page can only use the uploads folder and folders approved on the server:
 list them, one per line, in C:\ProgramData\WLEDStreamer\allowed_folders.txt
 (or install with  -Folders "D:\LED\GIFs;E:\More"). No restart needed.

@@ -181,7 +181,23 @@
 
       <div id="folderBox" hidden>
         <label class="f" for="fFolder">Folder on the server</label>
-        <input class="in" id="fFolder" placeholder="Empty = your uploaded GIFs and videos" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <div class="row" style="flex-wrap:nowrap">
+          <input class="in" id="fFolder" placeholder="Empty = your uploaded GIFs and videos" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <button class="btn" id="folderChoose" style="flex:none">Choose…</button>
+        </div>
+        <div id="fcBox" hidden style="margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:10px">
+          <select class="in" id="fcRoot" aria-label="Approved folder"></select>
+          <div class="row" style="margin-top:8px;flex-wrap:nowrap">
+            <button class="btn" id="fcUp" aria-label="Up one folder">⬆ Up</button>
+            <span class="note" id="fcPath" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left"></span>
+          </div>
+          <div class="chips" id="fcFolders" style="margin-top:8px"></div>
+          <div class="note" id="fcCount"></div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn accent" id="fcUse">Use this folder</button>
+            <button class="btn" id="fcCancel">Cancel</button>
+          </div>
+        </div>
         <div class="grid2">
           <div><label class="f" for="fFolderMin">Change every (minutes)</label>
             <input class="in" id="fFolderMin" type="number" min="0.1" max="1440" step="0.5"></div>
@@ -510,7 +526,7 @@ async function openEditor(id) {
   $("mlNote").textContent = ""; $("mlLayers").innerHTML = "";
   layoutPicked = !!r; renderTri(); showDevice();
   $("fFolder").value = ed.folder || ""; $("fFolderMin").value = ed.folder_minutes; setSeg("folderOrder", ed.folder_order);
-  $("fFolderSub").checked = ed.folder_subfolders; $("folderNote").className = "note";
+  $("fFolderSub").checked = ed.folder_subfolders; $("folderNote").className = "note"; $("fcBox").hidden = true;
   await loadInfoOptions(); ed.info = Object.assign({}, infoOpts.defaults, ed.info || {}); infoSummary();
   renderDays();
   $("sheet").classList.add("open"); $("sheet").scrollTop = 0; document.body.style.overflow = "hidden";
@@ -779,6 +795,39 @@ function tickPreview(sid) {
 
 // folder playlist
 $("folderOrder").onclick = (e) => { if (!e.target.dataset.v) return; ed.folder_order = e.target.dataset.v; setSeg("folderOrder", ed.folder_order); };
+// Folder mode: tap through the uploads folder and approved folders, then "Use this folder"
+let fcDir = "", fcUploads = false;
+async function loadChooser(dir) {
+  let res;
+  try {
+    const q = dir ? "dir=" + encodeURIComponent(dir) : "dir=" + encodeURIComponent($("fFolder").value.trim().replace(/^"|"$/g, ""));
+    res = await api("GET", "/api/browse?" + q);
+  } catch (e) { $("fcCount").className = "note bad"; $("fcCount").textContent = e.message; return; }
+  fcDir = res.dir; fcUploads = res.uploads;
+  $("fcRoot").innerHTML = res.roots.map(r => `<option value="${esc(r.path)}">${esc(r.label)}</option>`).join("");
+  $("fcRoot").value = res.root;
+  $("fcPath").textContent = res.uploads ? "Uploaded files" : res.dir;
+  $("fcUp").hidden = !res.up; $("fcUp").onclick = () => loadChooser(res.up);
+  const fb = $("fcFolders"); fb.innerHTML = "";
+  res.folders.forEach(f => {
+    const b = document.createElement("button"); b.className = "chip"; b.textContent = "📁 " + f.name;
+    b.onclick = () => loadChooser(f.path);
+    fb.appendChild(b);
+  });
+  const n = res.files.length + (res.more || 0);
+  $("fcCount").className = "note";
+  $("fcCount").textContent = (n ? `${n} GIF${n === 1 ? "" : "s"}, videos or pictures here` : "No GIFs or videos directly in this folder") +
+    (res.folders.length ? ` · ${res.folders.length} subfolder${res.folders.length === 1 ? "" : "s"}` : "") + ".";
+  if (res.roots.length < 2) $("fcCount").textContent += " To add folders, list them in allowed_folders.txt on the server.";
+}
+$("folderChoose").onclick = () => { $("fcBox").hidden = false; loadChooser(""); };
+$("fcRoot").onchange = () => loadChooser($("fcRoot").value);
+$("fcCancel").onclick = () => { $("fcBox").hidden = true; };
+$("fcUse").onclick = () => {
+  $("fFolder").value = fcUploads ? "" : fcDir;          // empty = the uploads folder
+  $("fcBox").hidden = true;
+  $("folderCheck").click();
+};
 $("folderCheck").onclick = async () => {
   const n = $("folderNote"); n.className = "note"; n.textContent = "Looking…";
   try {
