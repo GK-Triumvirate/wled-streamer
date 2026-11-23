@@ -236,6 +236,9 @@ Desktop app setup
 4. Double-click wled_streamer.pyw.
    Optional: build_exe.bat makes dist\WLEDStreamer.exe, which runs without
    Python (animations included).
+Closing the window: with "Closing the window keeps it running in the tray"
+ticked (the default), the X hides the app to the tray and streams and
+schedules keep going - quit from the tray icon. Untick it and the X quits.
 
 
 Your own animations

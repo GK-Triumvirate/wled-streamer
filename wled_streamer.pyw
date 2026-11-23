@@ -1500,6 +1500,8 @@ class App:
         sel = self.selected()
         self.settings["selected"] = self.receivers.index(sel) if sel else 0
         self.settings["receivers"] = self.receivers
+        if hasattr(self, "close_to_tray_var"):
+            self.settings["close_to_tray"] = bool(self.close_to_tray_var.get())
         write_settings(self.settings)
 
     def by_id(self, rid):
@@ -1569,6 +1571,10 @@ class App:
         cb.grid(row=0, column=0, sticky="w", padx=8, pady=6)
         if not autostart_supported():
             cb.state(["disabled"])
+        self.close_to_tray_var = tk.BooleanVar(value=self.settings.get("close_to_tray", True))
+        cb = ttk.Checkbutton(sup, text="Closing the window keeps it running in the tray",
+                             variable=self.close_to_tray_var, command=self.save)
+        cb.grid(row=1, column=0, sticky="w", padx=8, pady=(0, 6))
 
         self.preview_title = ttk.Label(right, text="Preview")
         self.preview_title.pack(anchor="w")
@@ -1996,7 +2002,7 @@ class App:
 
     def on_close(self):
         self.save()
-        if self.tray:
+        if self.tray and self.close_to_tray_var.get():
             self.root.withdraw()                         # keep running in the tray
             if not self._tray_hint_shown:
                 self._tray_hint_shown = True
