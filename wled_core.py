@@ -2481,6 +2481,8 @@ def load_settings():
         s["receivers"] = [normalize_receiver(data, 0)]
     if isinstance(data.get("selected"), int):
         s["selected"] = data["selected"]
+    if isinstance(data.get("close_to_tray"), bool):
+        s["close_to_tray"] = data["close_to_tray"]       # desktop app: X hides to the tray, or quits
     return s
 
 
