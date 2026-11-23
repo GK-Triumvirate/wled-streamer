@@ -2097,7 +2097,7 @@ class Streamer(threading.Thread):
                         break
                     try:
                         if addr is None:
-                            addr = (socket.gethostbyname(self.host), DDP_PORT)
+                            addr = (socket.gethostbyname(ddp_host(self.host)), DDP_PORT)
                         wire = self.mapper.to_wiring(data) if self.mapper else data
                         out = self._dim(wire)
                         for pkt in ddp_packets(out, seq):
@@ -2355,6 +2355,19 @@ def in_schedule(now, on_t, off_t, days):
 # --------------------------------------------------------------------------- #
 # Settings
 # --------------------------------------------------------------------------- #
+def ddp_host(host):
+    """The address to send DDP to: the host without a web port (MoonLight on a Raspberry Pi
+    serves its page on e.g. 192.168.1.50:8080, but DDP always goes to UDP port 4048)."""
+    h = str(host or "").strip()
+    for scheme in ("http://", "https://"):
+        if h.lower().startswith(scheme):
+            h = h[len(scheme):]
+    h = h.split("/")[0]
+    if h.count(":") == 1:                      # name:port (an IPv6 address has more colons)
+        h = h.split(":")[0]
+    return h.strip("[]")
+
+
 def parse_size(text):
     try:
         w, h = (int(v) for v in str(text).lower().replace(" ", "").split("x"))
