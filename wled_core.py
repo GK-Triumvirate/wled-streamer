@@ -2286,15 +2286,44 @@ def probe_device(host):
     return res
 
 
+_ml_was_on = {}        # host -> the effect layers that were on when its stream started
+
+
 def ml_switch(host, stream_layer, effects_layer, streaming):
-    """Show the stream layer alone (streaming=True) or your effects layer again.
+    """Show the stream layer alone (streaming=True), or bring back the layers that were
+    on before the stream (if the app doesn't know them - it was restarted mid-stream -
+    your effects layer). Every other layer is switched off while streaming, so nothing
+    is drawn over or blended with the stream.
     Applied with live=1, so it isn't saved: if the PC or the app stops mid-stream,
     a reboot of the device brings back your own effects."""
-    layers = {stream_layer: {"enabled": bool(streaming)}}
-    if effects_layer and effects_layer != stream_layer:
-        layers[effects_layer] = {"enabled": not streaming}
     try:
-        return _ml_request(host, "/api/state?live=1", {"Effects": layers}, "PATCH")
+        names = [(n, on) for n, on, _ in (ml_layers(host) or []) if n]
+    except Exception:
+        names = []
+    layers = {}
+    if streaming:
+        was_on = [n for n, on in names if on and n != stream_layer]
+        if was_on or host not in _ml_was_on:
+            _ml_was_on[host] = was_on
+        for n, _ in names:
+            if n != stream_layer:
+                layers[n] = {"enabled": False}
+        if effects_layer and effects_layer != stream_layer:
+            layers[effects_layer] = {"enabled": False}
+        layers[stream_layer] = {"enabled": True}
+    else:
+        back = _ml_was_on.get(host)
+        if not back:
+            back = [effects_layer] if effects_layer and effects_layer != stream_layer else []
+        layers[stream_layer] = {"enabled": False}
+        for n in back:
+            if n != stream_layer:
+                layers[n] = {"enabled": True}
+    try:
+        res = _ml_request(host, "/api/state?live=1", {"Effects": layers}, "PATCH")
+        if not streaming:
+            _ml_was_on.pop(host, None)          # only once they're really back on (release retries)
+        return res
     except urllib.error.HTTPError as err:
         try:
             reason = json.loads(err.read().decode() or "{}").get("error") or str(err)
