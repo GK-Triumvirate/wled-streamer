@@ -2308,13 +2308,16 @@ def ml_switch(host, stream_layer, effects_layer, streaming):
         for n, _ in names:
             if n != stream_layer:
                 layers[n] = {"enabled": False}
-        if effects_layer and effects_layer != stream_layer:
+        # the effects layer named in Edit, only if the device has it (or its layers couldn't be read):
+        # naming a layer it doesn't have makes MoonLight refuse the whole change
+        if effects_layer and effects_layer != stream_layer and (not names or effects_layer in dict(names)):
             layers[effects_layer] = {"enabled": False}
         layers[stream_layer] = {"enabled": True}
     else:
         back = _ml_was_on.get(host)
         if not back:
-            back = [effects_layer] if effects_layer and effects_layer != stream_layer else []
+            back = [effects_layer] if (effects_layer and effects_layer != stream_layer
+                                       and (not names or effects_layer in dict(names))) else []
         layers[stream_layer] = {"enabled": False}
         for n in back:
             if n != stream_layer:
