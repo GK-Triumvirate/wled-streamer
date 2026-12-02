@@ -6,3 +6,4 @@ dist/
 *.exe
 animations/animartrix_lib.py
 animations/scripts/animartrix_*.py
+.pytest_cache/

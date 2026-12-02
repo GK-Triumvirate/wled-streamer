@@ -37,11 +37,11 @@ param(
     [string]$DataDir = (Join-Path $env:ProgramData "WLEDStreamer"),
     [string]$Folders = "",     # extra folders the server may read GIFs from, separated by ;
     [switch]$AllNetworks,      # also open the port on "Public" networks
+    [switch]$AllowUserPython,  # allow running a per-user Python install under SYSTEM (not recommended)
     [switch]$Uninstall
 )
 
 $ErrorActionPreference = "Stop"
-if ($Password -match '"') { throw "Please choose a password without double quotes (`")." }
 $TaskName = "WLED Streamer Server"
 $RuleName = "WLED Streamer Server"
 $Here = $PSScriptRoot
@@ -104,8 +104,8 @@ if (-not $useExe) {
     if (-not $python) {
         throw "Python 3 wasn't found. Install it from python.org ('Install for all users' and 'Add to PATH'), or build WLEDStreamerServer.exe with build_server_exe.bat and put it next to this script."
     }
-    if ($python -like "$env:SystemDrive\Users\*") {
-        Say "Note: Python is installed for one user ($python). It will still run, but an 'all users' install is more reliable for a background task." Yellow
+    if ($python -like "$env:SystemDrive\Users\*" -and -not $AllowUserPython) {
+        throw "Refusing to run a per-user Python ($python) as SYSTEM. Install Python for all users, use WLEDStreamerServer.exe, or pass -AllowUserPython if you accept the risk."
     }
     # the task runs as SYSTEM, which doesn't see per-user packages, so check without them
     $env:PYTHONNOUSERSITE = "1"
@@ -137,12 +137,40 @@ if ($useExe) {
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "media") | Out-Null
 
-# Settings hold private calendar links: only Administrators and SYSTEM may read the data folder.
+# Settings and password live in DataDir: only Administrators and SYSTEM may read it.
 try {
     & icacls.exe $DataDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls returned $LASTEXITCODE" }
 } catch {
     Say "Couldn't restrict access to $DataDir ($_). The server still works; other users of this PC could read its settings." Yellow
+}
+
+# Keep the password inside the ACL-restricted DataDir instead of in the Task Scheduler command line.
+$passwordFile = Join-Path $DataDir "password.txt"
+if ($Password) {
+    # Create an empty file first, replace its DACL with ONLY SYSTEM and Administrators, and verify before writing.
+    Set-Content -LiteralPath $passwordFile -Value "" -NoNewline -Encoding UTF8
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $sysSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+    $admSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+    $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sysSid, $full, $allow)))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admSid, $full, $allow)))
+    Set-Acl -LiteralPath $passwordFile -AclObject $acl
+    $check = Get-Acl -LiteralPath $passwordFile
+    $allowedSids = @("S-1-5-18", "S-1-5-32-544")
+    $unexpected = $check.Access | Where-Object {
+        $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -notin $allowedSids
+    }
+    if ($check.AreAccessRulesProtected -ne $true -or $unexpected) {
+        Remove-Item -LiteralPath $passwordFile -Force -ErrorAction SilentlyContinue
+        throw "Could not lock down ACL on $passwordFile; aborting instead of writing plaintext password."
+    }
+    Set-Content -LiteralPath $passwordFile -Value $Password -NoNewline -Encoding UTF8
+} elseif (Test-Path -LiteralPath $passwordFile) {
+    Remove-Item -LiteralPath $passwordFile -Force
 }
 
 # Folders (besides uploads) that "Folder" playlists may read. Without -Folders an existing list is kept.
@@ -162,7 +190,7 @@ if ($Folders) {
 }
 
 $argList = @("--port", "$Port", "--data", "`"$DataDir`"", "--log")
-if ($Password) { $argList += @("--password", "`"$Password`"") }
+if ($Password) { $argList += @("--password-file", "`"$passwordFile`"") }
 if ($useExe) {
     $exe = Join-Path $InstallDir "WLEDStreamerServer.exe"
     $arguments = $argList -join " "

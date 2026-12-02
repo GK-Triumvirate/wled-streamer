@@ -725,17 +725,59 @@ def copy_example(path):
     return dst
 
 
-def resolve(name):
-    """Script path from what an item stores (full path or just a file name).
+def _in_dir(path, root):
+    """True if path resolves (after symlinks) inside root."""
+    real_root = os.path.normcase(os.path.realpath(root)).rstrip("\\/")
+    real_path = os.path.normcase(os.path.realpath(path))
+    return bool(real_root) and (real_path == real_root or real_path.startswith(real_root + os.sep))
+
+
+def _valid_script_name(name):
+    """True for a plain listed script filename like 'plasma.py' (no paths, traversal, or helpers)."""
+    if not isinstance(name, str) or not name:
+        return False
+    if "/" in name or "\\" in name or os.sep in name or name in (".", ".."):
+        return False
+    return name.endswith(".py") and not name.startswith("_") and not name.endswith("_lib.py")
+
+
+def resolve_listed(name):
+    """Resolve only a listed animation script inside EXAMPLES_DIR or USER_DIR; else return None."""
+    if not isinstance(name, str) or not name:
+        return None
+    # Internal callers (like animation_list) may pass an already-resolved path from list_scripts().
+    if os.path.isabs(name):
+        base = os.path.basename(name)
+        if not _valid_script_name(base) or not os.path.isfile(name):
+            return None
+        if _in_dir(name, USER_DIR) or _in_dir(name, EXAMPLES_DIR):
+            return os.path.realpath(name)
+        return None
+    if not _valid_script_name(name):
+        return None
+    mine, example = os.path.join(USER_DIR, name), os.path.join(EXAMPLES_DIR, name)
+    mine_ok = os.path.isfile(mine) and _in_dir(mine, USER_DIR)
+    ex_ok = os.path.isfile(example) and _in_dir(example, EXAMPLES_DIR)
+    if mine_ok and not (ex_ok and unedited_copy(mine)):
+        return os.path.realpath(mine)
+    if ex_ok:
+        return os.path.realpath(example)
+    return None
+
+
+def resolve(name, allow_arbitrary=False):
+    """Script path from what an item stores.
+    By default only listed .py scripts inside EXAMPLES_DIR or USER_DIR are accepted
+    (preventing arbitrary files such as uploads from being executed as Python).
     My scripts wins over the examples, except a copy of an example that was
     never edited: that one gives the example, so updates to it show up."""
-    if os.path.isabs(name) and os.path.isfile(name):
+    listed = resolve_listed(name)
+    if listed is not None:
+        return listed
+    if allow_arbitrary and isinstance(name, str) and os.path.isabs(name) and os.path.isfile(name):
         return name
-    base = os.path.basename(name)
-    mine, example = os.path.join(USER_DIR, base), os.path.join(EXAMPLES_DIR, base)
-    if os.path.isfile(mine) and not (os.path.isfile(example) and unedited_copy(mine)):
-        return mine
-    return example if os.path.isfile(example) else name
+    return ""
+
 
 def list_scripts():
     """[(group, path)] - examples first, then the user's own."""
@@ -743,8 +785,10 @@ def list_scripts():
     for group, d in (("Examples", EXAMPLES_DIR), ("My scripts", USER_DIR)):
         if os.path.isdir(d):
             for f in sorted(os.listdir(d), key=str.lower):
-                if f.endswith(".py") and not f.startswith("_") and not f.endswith("_lib.py"):
-                    out.append((group, os.path.join(d, f)))
+                if _valid_script_name(f):
+                    p = os.path.join(d, f)
+                    if os.path.isfile(p) and _in_dir(p, d):
+                        out.append((group, p))
     return out
 
 
@@ -804,10 +848,11 @@ class ScriptGen:
 
     RELOAD_EVERY = 0.5          # s between checks for a saved change
 
-    def __init__(self, d, W, H):
+    def __init__(self, d, W, H, allow_arbitrary=False):
         self.W, self.H = W, H
         self.name = d.get("file", "")
-        self.path = resolve(self.name)
+        self._allow_arbitrary = allow_arbitrary
+        self.path = resolve(self.name, allow_arbitrary=allow_arbitrary)
         self.values = d.get("params") or {}
         self.error = ""
         self.ns = None
@@ -818,14 +863,23 @@ class ScriptGen:
 
     def _set_error(self, text):
         self.error = text
-        ERRORS[self.path] = text
+        if self.path:
+            ERRORS[self.path] = text
 
     def _start(self):
         """(Re)load the file and run setup. On an error the item shows the last
         good picture, dimmed with a red edge, until a fixed version is saved."""
+        if not self.path:
+            self.ns = None
+            name = os.path.basename(str(self.name or ""))
+            self._set_error(f"Animation not found: {name}" + (
+                " - it's in the optional AnimARTrix pack (see README: Your own animations)"
+                if name.startswith("animartrix_") else ""))
+            return
         try:
             self.mtime = os.path.getmtime(self.path)
         except OSError:
+            self.ns = None
             name = os.path.basename(self.path)
             self._set_error(f"Animation not found: {name}" + (
                 " - it's in the optional AnimARTrix pack (see README: Your own animations)"
@@ -854,9 +908,9 @@ class ScriptGen:
         now = time.monotonic()
         if now - self.checked > self.RELOAD_EVERY:
             self.checked = now
-            path = resolve(self.name)           # e.g. an example's copy was just edited: use it
+            path = resolve(self.name, allow_arbitrary=self._allow_arbitrary)
             try:
-                if path != self.path or os.path.getmtime(path) != self.mtime:
+                if path != self.path or (path and os.path.getmtime(path) != self.mtime):
                     self.path = path
                     self._start()
             except OSError:
@@ -892,7 +946,7 @@ class ScriptGen:
 
 def render_test(path, W=128, H=64, seconds=3.0, fps=30, params=None):
     """Run a script without the app: (frames, seconds per frame, error)."""
-    g = ScriptGen({"file": path, "params": params or {}}, W, H)
+    g = ScriptGen({"file": path, "params": params or {}}, W, H, allow_arbitrary=True)
     frames, t0 = [], time.perf_counter()
     n = int(seconds * fps)
     for i in range(n):
