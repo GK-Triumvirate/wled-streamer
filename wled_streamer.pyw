@@ -344,6 +344,15 @@ class ReceiverDialog(tk.Toplevel):
         self.launch_var = tk.BooleanVar(value=r["stream_on_launch"])
         ttk.Checkbutton(common, text="Start streaming when the app opens (if no schedule)",
                         variable=self.launch_var).grid(row=2, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Label(common, text="Max FPS:").grid(row=3, column=0, sticky="w", **pad)
+        pace_row = ttk.Frame(common)
+        pace_row.grid(row=3, column=1, columnspan=2, sticky="w", **pad)
+        self.max_fps_var = tk.StringVar(value=str(r.get("max_fps", 0)))
+        ttk.Spinbox(pace_row, from_=0, to=60, width=4, textvariable=self.max_fps_var).pack(side="left")
+        ttk.Label(pace_row, text="(0=auto)   Pacing µs:", foreground="gray").pack(side="left", padx=(4, 4))
+        self.pace_us_var = tk.StringVar(value=str(r.get("ddp_pace_us", 200)))
+        ttk.Spinbox(pace_row, from_=0, to=2000, increment=50, width=5, textvariable=self.pace_us_var).pack(side="left")
+        ttk.Label(pace_row, text="(0=off)", foreground="gray").pack(side="left", padx=(4, 0))
 
         # Right-hand panel: animation preview + its settings
         self.anim_panel = ttk.LabelFrame(body, text="Animation settings")
@@ -971,6 +980,14 @@ class ReceiverDialog(tk.Toplevel):
                 fps = max(5, min(60, int(self.fps_var.get())))
             except (tk.TclError, ValueError):
                 raise ValueError("Frame rate must be a number between 5 and 60.")
+            try:
+                max_fps = max(0, min(60, int(self.max_fps_var.get().strip() or 0)))
+            except (tk.TclError, ValueError):
+                raise ValueError("Max FPS must be a number between 0 and 60 (0 = auto).")
+            try:
+                pace_us = max(0, min(2000, int(self.pace_us_var.get().strip() or 0)))
+            except (tk.TclError, ValueError):
+                raise ValueError("Packet pacing must be between 0 and 2000 µs (0 = off).")
             size = parse_size(self.size_var.get())
             layout = self.layout_key()
             if layout == "triumvirate" and len({f for f, _ in self.tri_panels()}) < 3:
@@ -1030,6 +1047,8 @@ class ReceiverDialog(tk.Toplevel):
             "animation": self.anim_name,
             "anim_params": {k: dict(v) for k, v in self.all_params.items() if v},
             "anim_fps": fps,
+            "max_fps": max_fps,
+            "ddp_pace_us": pace_us,
             "device": device,
             "layout": layout,
             "tri_panels": self.tri_panels(),
@@ -1907,7 +1926,9 @@ class App:
                                    None if rt.gen != g or (text.startswith("Streaming")
                                                            and rt.status.startswith("MoonLight"))
                                    else setattr(rt, "status", text)),
-                               mapper=mapper)
+                               mapper=mapper,
+                               get_max_fps=lambda r=r: r.get("max_fps", 0),
+                               get_pace_us=lambda r=r: r.get("ddp_pace_us", 200))
         rt.streamer.start()
         self.refresh_tree()
         self.on_select()
@@ -1976,7 +1997,12 @@ class App:
             self.refresh_tree()
             if sel:
                 rt = self.runtime[sel["id"]]
-                self.status.config(text=rt.status)
+                txt = rt.status
+                if rt.streamer and rt.streamer.is_alive():
+                    st_line = core.format_stats(rt.streamer.stats())
+                    if st_line:
+                        txt = f"{txt}\n{st_line}"
+                self.status.config(text=txt)
         self.root.after(80, self.poll_ui)
 
     def check_schedules(self, reschedule=True):

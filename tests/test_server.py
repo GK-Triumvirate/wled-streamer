@@ -410,3 +410,36 @@ def test_edit_brightness_allowed_when_saved_animation_missing(server_env):
     updated = ctrl.update(rec["id"], {"brightness": 55})
     assert updated["brightness"] == 55
 
+
+def test_api_state_exposes_live_stats_and_pacing_updates_apply_live(server_env, monkeypatch):
+    port = server_env["port"]
+    ctrl = server_env["ctrl"]
+    monkeypatch.setattr(core, "wled_post_state", lambda *a, **kw: None)
+
+    r = ctrl.add({
+        "name": "Hat Test", "host": "127.0.0.1", "source": "animation",
+        "animation": "plasma.py", "size": "32x32", "max_fps": 20, "ddp_pace_us": 200,
+    })
+    assert ctrl.start(r["id"]) is None
+    try:
+        orig_streamer = ctrl.runtime[r["id"]].streamer
+        time.sleep(0.18)
+        st_code, _, raw = _req(port, "GET", "/api/state")
+        assert st_code == 200
+        rec = json.loads(raw)["receivers"][0]
+        assert rec["stats"] is not None
+        assert rec["stats"]["fps"] > 0
+        assert rec["stats"]["kbps"] > 0
+        assert rec["stats"]["pps"] > 0
+
+        # Updating max_fps and ddp_pace_us must apply live without restarting the Streamer.
+        st_code, _, raw = _req(port, "PUT", f"/api/receivers/{r['id']}",
+                               body={"max_fps": 12, "ddp_pace_us": 500})
+        assert st_code == 200
+        upd = json.loads(raw)
+        assert upd["max_fps"] == 12
+        assert upd["ddp_pace_us"] == 500
+        assert ctrl.runtime[r["id"]].streamer is orig_streamer
+        assert orig_streamer.is_alive()
+    finally:
+        ctrl.stop(r["id"], release=False)

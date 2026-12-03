@@ -275,6 +275,14 @@
       <h3>Output</h3>
       <div class="bri" style="margin-top:0"><span>Brightness</span><input type="range" id="fBri" min="1" max="100">
         <span id="fBriV" style="width:40px;text-align:right"></span></div>
+      <div class="grid2" style="margin-top:8px">
+        <div><label class="f" for="fMaxFps" style="margin-top:0">Max FPS (0 = auto)</label>
+          <input class="in" id="fMaxFps" type="number" min="0" max="60" step="1" placeholder="0"></div>
+        <div><label class="f" for="fPaceUs" style="margin-top:0">Packet pacing (µs)</label>
+          <input class="in" id="fPaceUs" type="number" min="0" max="2000" step="50" list="pacePresets" placeholder="200">
+          <datalist id="pacePresets"><option value="0"><option value="100"><option value="200"><option value="400"><option value="750"><option value="1000"></datalist></div>
+      </div>
+      <div class="note">Spreads each frame's DDP packets to reduce Wi-Fi drops (0 = off, 200 µs recommended). Both apply live.</div>
       <label class="f">When stopped</label>
       <div class="seg" id="stopSeg">
         <button data-v="effects">Back to WLED effects</button>
@@ -422,6 +430,15 @@ async function refresh() {
   renderList();
   if (ed && edId) updateEdStatus();
 }
+function fmtStats(s) {
+  if (!s) return "";
+  const rate = s.kbps >= 1024 ? (s.kbps / 1024).toFixed(2) + " MB/s" : Math.round(s.kbps) + " KB/s";
+  const parts = [`${Number(s.fps || 0).toFixed(1)} fps`, rate, `${s.pps || 0} pkt/s`];
+  if (s.pace_us > 0) parts.push(`${s.pace_us} µs`);
+  if (s.skipped > 0) parts.push(`${s.skipped} skipped`);
+  if (s.errors > 0) parts.push(`${s.errors} net err`);
+  return parts.join(" · ");
+}
 function renderList() {
   const L = $("list");
   if (!state.receivers.length) {
@@ -453,8 +470,9 @@ function renderList() {
     if (L.children[i] !== c) L.insertBefore(c, L.children[i]);
     c.querySelector(".nm").textContent = r.name;
     const st = c.querySelector(".st"); st.textContent = r.status.text; st.className = "pill st " + r.status.state;
+    const statLine = r.stats ? `<br>${esc(fmtStats(r.stats))}` : "";
     c.querySelector(".meta").innerHTML = `${esc(r.host)} · ${r.layout === "triumvirate" ? "cube" : esc(r.size)}${r.device === "moonlight" ? " · MoonLight" : ""} · ${esc(r.content)}` +
-      (r.schedule_enabled ? `<br>⏰ ${esc(r.schedule_text)}` : "");
+      (r.schedule_enabled ? `<br>⏰ ${esc(r.schedule_text)}` : "") + statLine;
     const running = r.status.running ?? (r.status.state === "streaming");
     const tog = c.querySelector(".tog");
     tog.textContent = running ? "■ Stop" : "▶ Start"; tog.className = "btn small tog " + (running ? "stop" : "go");
@@ -502,6 +520,7 @@ function pollFrames() {
 const DEFAULTS = { name: "", host: "", file: "", size: "128x128", fit: "contain", brightness: 100, stop_action: "effects",
   schedule_enabled: false, on_time: "18:00", off_time: "23:00", days: [true, true, true, true, true, true, true],
   stream_on_launch: false, source: "animation", animation: "plasma.py", anim_params: {}, anim_fps: 30,
+  max_fps: 0, ddp_pace_us: 200,
   device: "wled", layout: "matrix", tri_panels: [[1, 3], [0, 0], [2, 2]], ml_stream_layer: "Stream", ml_effects_layer: "Layer",
   info: {}, folder: "", folder_minutes: 5, folder_order: "order", folder_subfolders: false };
 const FACES = ["Top", "Left", "Right"], ROTS = ["0°", "90°", "180°", "270°"];
@@ -512,16 +531,17 @@ async function openEditor(id) {
   ed = JSON.parse(JSON.stringify(r || DEFAULTS));
   if (!r && state.receivers.length) { const last = state.receivers[state.receivers.length - 1]; ed.size = last.size; }
   if (!ed.anim_params) ed.anim_params = {};
+  for (const k in DEFAULTS) if (ed[k] === undefined) ed[k] = JSON.parse(JSON.stringify(DEFAULTS[k]));
   $("edTitle").textContent = r ? r.name : "Add receiver";
   $("deleteBtn").hidden = !r;
   $("fYt").value = ed.youtube_url || "";
   $("ytNote").className = "note"; $("ytNote").textContent = "Videos are downloaded once by the server (small, no sound) and looped; live streams play directly.";
   $("fName").value = ed.name; $("fHost").value = ed.host; $("fSize").value = ed.size; $("fFit").value = ed.fit;
   $("fFps").value = ed.anim_fps; $("fBri").value = ed.brightness; $("fBriV").textContent = ed.brightness + "%";
+  $("fMaxFps").value = ed.max_fps; $("fPaceUs").value = ed.ddp_pace_us;
   $("fLaunch").checked = ed.stream_on_launch; $("fSched").checked = ed.schedule_enabled;
   $("fOn").value = ed.on_time; $("fOff").value = ed.off_time; $("testNote").textContent = "";
   setSeg("srcSeg", ed.source); setSeg("stopSeg", ed.stop_action);
-  for (const k in DEFAULTS) if (ed[k] === undefined) ed[k] = JSON.parse(JSON.stringify(DEFAULTS[k]));
   $("fLayout").value = ed.layout; $("fMlStream").value = ed.ml_stream_layer; $("fMlEffects").value = ed.ml_effects_layer;
   $("mlNote").textContent = ""; $("mlLayers").innerHTML = "";
   layoutPicked = !!r; renderTri(); showDevice();
@@ -995,6 +1015,10 @@ $("infoClose").onclick = () => { ipStop(); $("infoSheet").classList.remove("open
 function collect() {
   ed.name = $("fName").value.trim(); ed.host = $("fHost").value.trim(); ed.size = $("fSize").value.trim() || "128x128";
   ed.fit = $("fFit").value; ed.anim_fps = Math.max(5, Math.min(60, +$("fFps").value || 30));
+  const rawMaxFps = $("fMaxFps").value.trim();
+  ed.max_fps = rawMaxFps === "" ? 0 : Math.max(0, Math.min(60, Math.round(+rawMaxFps || 0)));
+  const rawPace = $("fPaceUs").value.trim();
+  ed.ddp_pace_us = rawPace === "" ? 200 : Math.max(0, Math.min(2000, Math.round(Number.isFinite(+rawPace) ? +rawPace : 200)));
   ed.stream_on_launch = $("fLaunch").checked; ed.schedule_enabled = $("fSched").checked;
   ed.on_time = $("fOn").value || "18:00"; ed.off_time = $("fOff").value || "23:00";
   ed.layout = $("fLayout").value;
@@ -1014,7 +1038,7 @@ function collect() {
   if (ed.source === "youtube" && !/^https?:\/\//.test(ed.youtube_url)) throw new Error("Paste a YouTube link (starting with https://).");
   if (ed.schedule_enabled && !ed.days.some(Boolean)) throw new Error("Tick at least one day for the schedule.");
   const out = JSON.parse(JSON.stringify(ed));
-  ["id", "status", "content", "schedule_text", "file_name"].forEach(k => delete out[k]);
+  ["id", "status", "stats", "content", "schedule_text", "file_name"].forEach(k => delete out[k]);
   return out;
 }
 async function save() {

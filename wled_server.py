@@ -257,6 +257,8 @@ class Controller:
                 if st["running"]:
                     streaming += 1
                 d["status"] = st
+                rt = self.runtime[r["id"]]
+                d["stats"] = rt.streamer.stats() if (st["running"] and rt.streamer) else None
                 d["content"] = core.content_label(r)
                 d["schedule_text"] = core.schedule_summary(r)
                 d["file_name"] = os.path.basename(r["file"]) if r["file"] else ""
@@ -469,7 +471,9 @@ class Controller:
                                             None if rt.gen != g or (text.startswith("Streaming")
                                                                     and rt.status.startswith("MoonLight"))
                                             else setattr(rt, "status", text)),
-                                        mapper=mapper)
+                                        mapper=mapper,
+                                        get_max_fps=lambda r=r: r.get("max_fps", 0),
+                                        get_pace_us=lambda r=r: r.get("ddp_pace_us", 200))
             rt.streamer.start()
             return None
 
