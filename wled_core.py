@@ -8,8 +8,10 @@ Requirements: pip install pillow opencv-python   (numpy comes with opencv)
 Copyright (C) 2026 the WLED Streamer authors. Free software under the GNU General
 Public License version 3 - see LICENSE. No warranty.
 """
+from collections import deque
 import datetime as dt
 import json
+import math
 import os
 import re
 import socket
@@ -62,6 +64,8 @@ RECEIVER_DEFAULTS = {
     "animation": "plasma.py",
     "anim_params": {},            # {animation file name: {setting: value}}
     "anim_fps": 30,
+    "max_fps": 0,                 # 0 = uncapped (source native); 1..60 = cap sent FPS
+    "ddp_pace_us": 200,           # target microseconds between DDP packets (0 = off)
     "device": "wled",             # "wled" or "moonlight"
     "layout": "matrix",           # "matrix" (plain W x H) or "triumvirate" (LED Triumvirate cube)
     "tri_panels": [[1, 3], [0, 0], [2, 2]],   # per chain panel: [face, rotation]; faces top/left/right
@@ -247,6 +251,7 @@ def animation_title(name):
 
 class AnimationSource:
     """Endless frames from an animation script, at a steady frame rate."""
+    realtime_source = True
 
     def __init__(self, name, params, size, fps):
         safe_name = validate_animation(name)
@@ -1834,6 +1839,7 @@ class CubeOverlayStrip:
 class InfoSource:
     """Content type "Info screen": clock / date / weather / tickers, 25 frames a second."""
     FPS = 25
+    realtime_source = True
 
     def __init__(self, info, size, cube=False):
         self.renderer = CubeInfoRenderer(info, size) if cube else InfoRenderer(info, size)
@@ -1906,6 +1912,7 @@ class OverlaySource:
 
     def __init__(self, source, info, size, cube=False):
         self.source = source
+        self.realtime_source = bool(getattr(source, "realtime_source", False))
         self.t0 = time.monotonic()          # one clock for the ticker, even when a GIF loops
         self.strip = CubeOverlayStrip(info, size) if cube else OverlayStrip(info, size)
         self.w, self.h = size
@@ -2125,23 +2132,136 @@ def ddp_packets(data, seq):
         cur = cur % 15 + 1
 
 
+class _WindowsHiResTimer:
+    """Request 1 ms Windows timer resolution while streaming with packet pacing."""
+
+    def __init__(self):
+        self._active = False
+
+    def __enter__(self):
+        if os.name == "nt":
+            try:
+                import ctypes
+                if ctypes.windll.winmm.timeBeginPeriod(1) == 0:
+                    self._active = True
+            except Exception:
+                pass
+        return self
+
+    def __exit__(self, *_):
+        if self._active:
+            self._active = False
+            try:
+                import ctypes
+                ctypes.windll.winmm.timeEndPeriod(1)
+            except Exception:
+                pass
+
+
+def ddp_effective_pace_us(n_pkts, pace_us, frame_budget_s):
+    """Effective inter-packet spacing in microseconds, capped at 60% of the frame budget
+    so packet pacing smooths Wi-Fi bursts without reducing frame rate."""
+    if n_pkts <= 1 or pace_us <= 0:
+        return 0.0
+    gap_s = pace_us * 1e-6
+    if frame_budget_s and frame_budget_s > 0:
+        max_spread = frame_budget_s * 0.6
+        max_gap = max_spread / (n_pkts - 1)
+        if gap_s > max_gap:
+            gap_s = max_gap
+    return gap_s * 1e6
+
+
+def format_stats(st):
+    """Compact human-readable telemetry string for desktop & diagnostics."""
+    if not st:
+        return ""
+    kbps = st.get("kbps", 0.0)
+    rate = f"{kbps / 1024:.2f} MB/s" if kbps >= 1024 else f"{kbps:.0f} KB/s"
+    parts = [f"{st.get('fps', 0.0):.1f} fps", rate, f"{st.get('pps', 0)} pkt/s"]
+    if st.get("pace_us", 0) > 0:
+        parts.append(f"{st['pace_us']} µs pace")
+    if st.get("skipped", 0) > 0:
+        parts.append(f"{st['skipped']} skipped")
+    if st.get("errors", 0) > 0:
+        parts.append(f"{st['errors']} net err")
+    return " · ".join(parts)
+
+
 class Streamer(threading.Thread):
     """Background thread that loops a source to WLED until stop() is called."""
 
     KEEPALIVE_INTERVAL = 1.0          # resend slow frames before WLED's ~2.5 s DDP timeout
+    STATS_WINDOW = 1.5                # rolling seconds for live FPS / KB/s / pkt/s readout
+    UDP_SNDBUF = 262144               # 256 KB OS send buffer to avoid local burst drops
 
-    def __init__(self, host, source, get_brightness, on_frame, on_status, mapper=None):
+    def __init__(self, host, source, get_brightness, on_frame, on_status, mapper=None,
+                 get_max_fps=None, get_pace_us=None):
         super().__init__(daemon=True)
         self.host, self.source, self.mapper = host, source, mapper
         self.get_brightness, self.on_frame, self.on_status = get_brightness, on_frame, on_status
+        self.get_max_fps = get_max_fps or (lambda: 0)
+        self.get_pace_us = get_pace_us or (lambda: 0)
         self._stop_evt = threading.Event()
         self._tables = {}
+        self._stats_lock = threading.Lock()
+        self._samples = deque()       # (monotonic_ts, n_pkts, wire_bytes)
+        self._started_at = None
+        self._skipped_total = 0
+        self._errors_total = 0
+        self._last_pace_us = 0
         self.error = None
         if hasattr(source, "attach"):         # sources that report progress / can be cancelled
             source.attach(self._stop_evt, on_status)
 
     def stop(self):
         self._stop_evt.set()
+
+    def _record_sent(self, n_pkts, wire_bytes, pace_us, completed=True):
+        now = time.monotonic()
+        cutoff = now - self.STATS_WINDOW
+        with self._stats_lock:
+            if self._started_at is None:
+                self._started_at = now
+            self._samples.append((now, 1 if completed else 0, n_pkts, wire_bytes))
+            while self._samples and self._samples[0][0] < cutoff:
+                self._samples.popleft()
+            self._last_pace_us = int(round(pace_us))
+
+    def _record_skip(self):
+        with self._stats_lock:
+            self._skipped_total += 1
+
+    def _record_error(self):
+        with self._stats_lock:
+            self._errors_total += 1
+
+    def stats(self):
+        """Snapshot of live throughput, pacing, skipped frames, and network errors."""
+        now = time.monotonic()
+        cutoff = now - self.STATS_WINDOW
+        with self._stats_lock:
+            while self._samples and self._samples[0][0] < cutoff:
+                self._samples.popleft()
+            n_frames = sum(f for _, f, _, _ in self._samples)
+            total_pkts = sum(p for _, _, p, _ in self._samples)
+            total_bytes = sum(b for _, _, _, b in self._samples)
+            started = self._started_at
+            skipped = self._skipped_total
+            errors = self._errors_total
+            pace_us = self._last_pace_us
+        if started is None or total_pkts == 0:
+            return {"fps": 0.0, "kbps": 0.0, "pps": 0,
+                    "skipped": skipped, "errors": errors, "pace_us": pace_us}
+        span = min(self.STATS_WINDOW, max(0.25, now - started))
+        return {
+            "fps": round(n_frames / span, 1),
+            "kbps": round(total_bytes / span / 1024.0, 1),
+            "pps": int(round(total_pkts / span)),
+            "skipped": skipped,
+            "errors": errors,
+            "pace_us": pace_us,
+        }
 
     def _dim(self, data):
         b = max(1, min(100, int(self.get_brightness())))
@@ -2152,80 +2272,203 @@ class Streamer(threading.Thread):
             table = self._tables[b] = bytes(v * b // 100 for v in range(256))
         return data.translate(table)
 
-    def _send_frame(self, sock, addr, wire, seq):
+    def _pace_wait(self, wait_s):
+        """Blocking wait for inter-packet pacing (releases the GIL, wakes immediately on stop)."""
+        if wait_s <= 0:
+            return not self._stop_evt.is_set()
+        return not self._stop_evt.wait(wait_s)
+
+    def _send_frame(self, sock, addr, wire, seq, frame_budget_s=0.0):
         out = self._dim(wire)
+        try:
+            req_pace_us = max(0, min(2000, int(self.get_pace_us())))
+        except (TypeError, ValueError):
+            req_pace_us = 0
+        n_pkts = (len(out) + DDP_MAX_DATA - 1) // DDP_MAX_DATA if out else 0
+        eff_pace_us = ddp_effective_pace_us(n_pkts, req_pace_us, frame_budget_s)
+        gap_s = eff_pace_us * 1e-6
+        # On Windows, kernel sleeps round up to integer ~1 ms ticks even with timeBeginPeriod(1).
+        # Batch packets and account for 1 ms ceiling rounding so pacing stays within 60% of the
+        # frame budget instead of silently throttling high-FPS / large-matrix streams.
+        if os.name == "nt" and gap_s > 0 and n_pkts > 1:
+            tick_s = 0.001
+            max_total_s = (frame_budget_s * 0.6) if (frame_budget_s and frame_budget_s > 0) else None
+            if gap_s < tick_s:
+                batch = max(1, math.ceil(tick_s / gap_s - 1e-9))
+                batch_gap_s = tick_s
+            else:
+                batch = 1
+                batch_gap_s = gap_s
+                if max_total_s is not None:
+                    rounded = math.ceil(batch_gap_s / tick_s - 1e-9) * tick_s
+                    if (n_pkts - 1) * rounded > max_total_s + 1e-9:
+                        batch_gap_s = max(tick_s, math.floor(gap_s / tick_s + 1e-9) * tick_s)
+            if max_total_s is not None:
+                rounded = max(tick_s, math.ceil(batch_gap_s / tick_s - 1e-9) * tick_s)
+                while ((n_pkts - 1) // batch) * rounded > max_total_s + 1e-9 and batch < n_pkts:
+                    batch += 1
+        else:
+            batch = 1
+            batch_gap_s = gap_s
         n = 0
-        for pkt in ddp_packets(out, seq):
-            sock.sendto(pkt, addr)
-            n += 1
+        wire_bytes = 0
+        completed = False
+        try:
+            for pkt in ddp_packets(out, seq):
+                if n > 0 and batch_gap_s > 0 and (n % batch == 0):
+                    # Wait a full gap after the previous send so a mid-frame OS stall never
+                    # compresses the remaining packets into a back-to-back burst.
+                    if not self._pace_wait(batch_gap_s):
+                        break
+                sock.sendto(pkt, addr)
+                n += 1
+                wire_bytes += len(pkt)
+                if pkt[0] & DDP_FLAG_PUSH:
+                    completed = True
+        finally:
+            if n:
+                self._record_sent(n, wire_bytes, eff_pace_us, completed=completed)
         next_seq = ((seq - 1 + n) % 15) + 1 if n else seq
         return out, next_seq
+
+    def _wait_until(self, deadline, sock, addr, wire, seq, had_net_error):
+        """Wait until monotonic deadline, sending keepalive frames if the wait exceeds KEEPALIVE_INTERVAL."""
+        while not self._stop_evt.is_set():
+            wait = deadline - time.monotonic()
+            if wait <= 0:
+                break
+            if wait <= self.KEEPALIVE_INTERVAL or wire is None:
+                self._stop_evt.wait(wait)
+                break
+            if self._stop_evt.wait(self.KEEPALIVE_INTERVAL):
+                break
+            try:
+                if addr is None:
+                    addr = (socket.gethostbyname(ddp_host(self.host)), DDP_PORT)
+                _, seq = self._send_frame(sock, addr, wire, seq,
+                                          frame_budget_s=self.KEEPALIVE_INTERVAL)
+                if had_net_error:
+                    had_net_error = False
+                    self.on_status(f"Streaming to {addr[0]}")
+            except OSError as err:
+                addr = None
+                had_net_error = True
+                self._record_error()
+                self.on_status(f"Network error, retrying: {err}")
+        return addr, seq, had_net_error
 
     def run(self):
         sock = None
         addr, seq, sent, had_net_error = None, 1, 0, False
-        next_time = time.monotonic()
-        try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            while not self._stop_evt.is_set():
-                yielded = 0
-                for data, delay in self.source:
-                    if self._stop_evt.is_set():
-                        break
-                    yielded += 1
-                    wire = self.mapper.to_wiring(data) if self.mapper else data
-                    try:
-                        if addr is None:
-                            addr = (socket.gethostbyname(ddp_host(self.host)), DDP_PORT)
-                        out, seq = self._send_frame(sock, addr, wire, seq)
-                        sent += 1
-                        if sent == 1 or had_net_error:
-                            had_net_error = False
-                            self.on_status(f"Streaming to {addr[0]}")
-                    except OSError as err:
-                        # Network hiccup (Wi-Fi drop, DNS): wait and retry, don't die.
-                        addr = None
-                        had_net_error = True
-                        self.on_status(f"Network error, retrying: {err}")
-                        if self._stop_evt.wait(3):
+        next_send_due = None
+        last_wire = None
+        realtime = bool(getattr(self.source, "realtime_source", False))
+        next_time = None
+        with _WindowsHiResTimer():
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, self.UDP_SNDBUF)
+                except OSError:
+                    pass
+                while not self._stop_evt.is_set():
+                    yielded = 0
+                    for data, delay in self.source:
+                        if self._stop_evt.is_set():
                             break
-                        next_time = time.monotonic()
-                        continue
-                    self.on_frame(self._dim(self.mapper.masked(data)) if self.mapper else out)
-                    next_time += delay
-                    while not self._stop_evt.is_set():
-                        wait = next_time - time.monotonic()
-                        if wait <= 0:
-                            if wait < -delay:
-                                next_time = time.monotonic()
-                            break
-                        if wait <= self.KEEPALIVE_INTERVAL:
-                            if self._stop_evt.wait(wait):
-                                break
-                            break
-                        if self._stop_evt.wait(self.KEEPALIVE_INTERVAL):
-                            break
+                        yielded += 1
+                        if next_time is None:
+                            next_time = time.monotonic()
+                        try:
+                            max_fps = max(0, min(60, int(self.get_max_fps())))
+                        except (TypeError, ValueError):
+                            max_fps = 0
+                        min_interval = (1.0 / max_fps) if max_fps > 0 else 0.0
+                        frame_delay = max(delay, min_interval) if realtime else delay
+                        frame_end = next_time + frame_delay
+
+                        if not realtime:
+                            if min_interval <= 0:
+                                next_send_due = None
+                            else:
+                                if next_send_due is None:
+                                    next_send_due = next_time
+                                # Skip only if this frame finishes before the next allowed send slot.
+                                # Long hold frames (e.g. 5 s GIF frame) span past next_send_due, so
+                                # wait until next_send_due and send them instead of dropping them.
+                                if frame_end <= next_send_due + 0.0005:
+                                    self._record_skip()
+                                    next_time = frame_end
+                                    addr, seq, had_net_error = self._wait_until(
+                                        next_time, sock, addr, last_wire, seq, had_net_error)
+                                    lag_limit = max(0.5, 4.0 * max(delay, min_interval))
+                                    if time.monotonic() - next_time > lag_limit:
+                                        next_time = time.monotonic()
+                                    continue
+                                if next_send_due > next_time + 0.0005:
+                                    addr, seq, had_net_error = self._wait_until(
+                                        next_send_due, sock, addr, last_wire, seq, had_net_error)
+                                    if self._stop_evt.is_set():
+                                        break
+
+                        wire = self.mapper.to_wiring(data) if self.mapper else data
+                        budget = max(frame_delay, min_interval)
+                        send_start = time.monotonic()
                         try:
                             if addr is None:
                                 addr = (socket.gethostbyname(ddp_host(self.host)), DDP_PORT)
-                            out, seq = self._send_frame(sock, addr, wire, seq)
-                            if had_net_error:
+                            out, seq = self._send_frame(sock, addr, wire, seq, frame_budget_s=budget)
+                            last_wire = wire
+                            sent += 1
+                            if sent == 1 or had_net_error:
                                 had_net_error = False
                                 self.on_status(f"Streaming to {addr[0]}")
                         except OSError as err:
+                            # Network hiccup (Wi-Fi drop, DNS): wait and retry, don't die.
                             addr = None
                             had_net_error = True
+                            self._record_error()
                             self.on_status(f"Network error, retrying: {err}")
-                if yielded == 0 and not self._stop_evt.is_set():
-                    if self._stop_evt.wait(2.0):
-                        break
-                    next_time = time.monotonic()
-        except Exception as err:
-            self.error = str(err) or type(err).__name__
-            self.on_status(f"Error: {self.error}")
-        finally:
-            if sock is not None:
-                sock.close()
+                            if self._stop_evt.wait(3):
+                                break
+                            next_time = None
+                            next_send_due = None
+                            continue
+                        self.on_frame(self._dim(self.mapper.masked(data)) if self.mapper else out)
+
+                        if realtime:
+                            # After a late render, enforce min_interval from the actual send start
+                            # so capped realtime animations never emit catch-up bursts.
+                            next_time = max(frame_end, send_start + min_interval)
+                            if next_time < time.monotonic() - frame_delay:
+                                next_time = time.monotonic()
+                        else:
+                            if min_interval > 0:
+                                # Fractional accumulator: keeps exact capped FPS (e.g. 30 -> 20 fps)
+                                # without charging packet pacing against the media frame interval,
+                                # while enforcing min_interval from send_start after any late decode.
+                                base_due = next_send_due if next_send_due is not None else next_time
+                                next_send_due = max(base_due + min_interval,
+                                                    next_time + min_interval,
+                                                    send_start + min_interval)
+                            next_time = frame_end
+                            lag_limit = max(0.5, 4.0 * max(delay, min_interval))
+                            if time.monotonic() - next_time > lag_limit:
+                                next_time = time.monotonic()
+
+                        addr, seq, had_net_error = self._wait_until(
+                            next_time, sock, addr, last_wire, seq, had_net_error)
+                    if yielded == 0 and not self._stop_evt.is_set():
+                        if self._stop_evt.wait(2.0):
+                            break
+                        next_time = None
+                        next_send_due = None
+            except Exception as err:
+                self.error = str(err) or type(err).__name__
+                self.on_status(f"Error: {self.error}")
+            finally:
+                if sock is not None:
+                    sock.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -2619,6 +2862,14 @@ def normalize_receiver(r, index=0):
         out["anim_fps"] = max(5, min(60, int(out["anim_fps"])))
     except (TypeError, ValueError):
         out["anim_fps"] = 30
+    try:
+        out["max_fps"] = max(0, min(60, int(out["max_fps"])))
+    except (TypeError, ValueError):
+        out["max_fps"] = 0
+    try:
+        out["ddp_pace_us"] = max(0, min(2000, int(out["ddp_pace_us"])))
+    except (TypeError, ValueError):
+        out["ddp_pace_us"] = 200
     if out["device"] not in ("wled", "moonlight"):
         out["device"] = "wled"
     if out["layout"] not in ("matrix", "triumvirate"):

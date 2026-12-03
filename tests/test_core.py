@@ -428,3 +428,371 @@ def test_streamer_socket_creation_error_surfaces_in_status(monkeypatch):
     assert s.error == "emfile"
     assert any("Error: emfile" in st for st in statuses)
 
+
+def test_ddp_effective_pace_us_clamps_to_frame_budget():
+    assert core.ddp_effective_pace_us(1, 200, 0.033) == 0.0
+    assert core.ddp_effective_pace_us(35, 0, 0.033) == 0.0
+    # 34 gaps * 200 us = 6.8 ms <= 20 ms (60% of 33.3 ms) -> full 200 us
+    assert core.ddp_effective_pace_us(35, 200, 1.0 / 30.0) == pytest.approx(200.0)
+    # 34 gaps * 1500 us = 51 ms > 20 ms -> clamped to 20 ms / 34 ~= 588.2 us
+    eff = core.ddp_effective_pace_us(35, 1500, 1.0 / 30.0)
+    assert eff == pytest.approx((1.0 / 30.0) * 0.6 / 34 * 1e6)
+
+
+def test_normalize_receiver_max_fps_and_ddp_pace_us():
+    r = core.normalize_receiver({"max_fps": 120, "ddp_pace_us": 5000})
+    assert r["max_fps"] == 60
+    assert r["ddp_pace_us"] == 2000
+    r2 = core.normalize_receiver({"max_fps": -5, "ddp_pace_us": -10})
+    assert r2["max_fps"] == 0
+    assert r2["ddp_pace_us"] == 0
+    r3 = core.normalize_receiver({"max_fps": "bad", "ddp_pace_us": "bad"})
+    assert r3["max_fps"] == 0
+    assert r3["ddp_pace_us"] == 200
+
+
+def test_streamer_paces_multi_packet_frame_and_reports_live_stats(monkeypatch):
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("127.0.0.1", 0))
+    rx.settimeout(2.0)
+    monkeypatch.setattr(core, "DDP_PORT", rx.getsockname()[1])
+
+    # 6000 bytes -> 5 DDP packets (4 gaps * 1500 us = 6.0 ms spread)
+    frame = bytes([7, 8, 9] * 2000)
+    send_times = []
+    orig_send_frame = core.Streamer._send_frame
+
+    def spy_send_frame(self, sock, addr, wire, seq, frame_budget_s=0.0):
+        orig_sendto = sock.sendto
+
+        def timed_sendto(pkt, target):
+            send_times.append(time.perf_counter())
+            return orig_sendto(pkt, target)
+
+        class ProxySock:
+            sendto = staticmethod(timed_sendto)
+
+        return orig_send_frame(self, ProxySock(), addr, wire, seq, frame_budget_s)
+
+    monkeypatch.setattr(core.Streamer, "_send_frame", spy_send_frame)
+    s = core.Streamer("127.0.0.1", [(frame, 0.2)], lambda: 100, lambda d: None, lambda st: None,
+                      get_pace_us=lambda: 1500)
+    s.start()
+    pkts = []
+    try:
+        for _ in range(5):
+            pkt, _ = rx.recvfrom(2048)
+            pkts.append(pkt)
+        # Wait briefly for _record_sent() right after packet 5.
+        deadline = time.monotonic() + 1.0
+        st = s.stats()
+        while st["fps"] == 0.0 and time.monotonic() < deadline:
+            time.sleep(0.005)
+            st = s.stats()
+    finally:
+        s.stop()
+        s.join(timeout=2)
+        rx.close()
+
+    assert len(pkts) == 5
+    assert len(send_times) >= 5
+    assert (send_times[4] - send_times[0]) >= 0.004
+    assert st["fps"] > 0
+    assert st["kbps"] > 0
+    assert st["pps"] > 0
+    assert st["pace_us"] == 1500
+    assert st["errors"] == 0
+    formatted = core.format_stats(st)
+    assert "fps" in formatted and "pkt/s" in formatted and "1500 µs pace" in formatted
+
+
+def test_streamer_max_fps_skips_pretimed_frames_and_paces_realtime_sources(monkeypatch):
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("127.0.0.1", 0))
+    rx.settimeout(0.5)
+    monkeypatch.setattr(core, "DDP_PORT", rx.getsockname()[1])
+    frame = bytes(30)
+
+    # 1) Pre-timed 50 fps source capped to 10 fps -> excess frames are skipped, not slowed down.
+    s1 = core.Streamer("127.0.0.1", [(frame, 0.02)] * 50, lambda: 100, lambda d: None, lambda st: None,
+                       get_max_fps=lambda: 10)
+    s1.start()
+    time.sleep(0.28)
+    st1 = s1.stats()
+    s1.stop()
+    s1.join(timeout=2)
+    assert st1["skipped"] >= 3
+
+    # 2) Realtime 100 fps generator capped to 10 fps -> paced cleanly with 0 skipped frames.
+    class FastRealtime:
+        realtime_source = True
+        def __iter__(self):
+            while True:
+                yield frame, 0.01
+
+    s2 = core.Streamer("127.0.0.1", FastRealtime(), lambda: 100, lambda d: None, lambda st: None,
+                       get_max_fps=lambda: 10)
+    s2.start()
+    time.sleep(0.25)
+    st2 = s2.stats()
+    s2.stop()
+    s2.join(timeout=2)
+    rx.close()
+    assert st2["skipped"] == 0
+    assert st2["fps"] <= 16.0
+
+
+def _run_sim_streamer(monkeypatch, source, max_fps=0, pace_us=0, stop_after=None, stall_on_pkt=None):
+    """Deterministic virtual-clock Streamer harness (reproduces exact timing without wall-clock jitter)."""
+    clk = {"t": 0.0}
+    sent_frames = []   # (start_t, payload_byte0, pkt_times)
+
+    class FakeEvent:
+        def __init__(self):
+            self._set = False
+        def set(self):
+            self._set = True
+        def is_set(self):
+            return self._set
+        def wait(self, d=None):
+            if d and d > 0:
+                clk["t"] += d
+            return self._set
+
+    ev = FakeEvent()
+    cur_pkts = []
+    pkt_counter = {"n": 0}
+
+    class FakeSocket:
+        def setsockopt(self, *_): pass
+        def close(self): pass
+        def sendto(self, pkt, addr):
+            pkt_counter["n"] += 1
+            if stall_on_pkt and pkt_counter["n"] == stall_on_pkt[0]:
+                clk["t"] += stall_on_pkt[1]
+            cur_pkts.append(clk["t"])
+            flags = pkt[0]
+            if flags & core.DDP_FLAG_PUSH:
+                sent_frames.append((cur_pkts[0], pkt[10], list(cur_pkts)))
+                cur_pkts.clear()
+                if stop_after and len(sent_frames) >= stop_after:
+                    ev.set()
+
+    monkeypatch.setattr(core.time, "monotonic", lambda: clk["t"])
+    monkeypatch.setattr(core.time, "perf_counter", lambda: clk["t"])
+    monkeypatch.setattr(core.socket, "socket", lambda *a, **kw: FakeSocket())
+    monkeypatch.setattr(core.socket, "gethostbyname", lambda h: "127.0.0.1")
+
+    s = core.Streamer("127.0.0.1", source, lambda: 100, lambda d: None, lambda st: None,
+                      get_max_fps=lambda: max_fps, get_pace_us=lambda: pace_us)
+    s._stop_evt = ev
+    s.run()
+    return sent_frames, s.stats(), clk
+
+
+def test_matching_fps_cap_with_pacing_does_not_drop_frames(monkeypatch):
+    # 30 fps 128x128 video capped at 30 fps with 200 us pacing (6.8 ms packet train):
+    # must send EVERY frame, never halve to 15 fps (Codex P1 regression).
+    frames = [(bytes([i]) * (128 * 128 * 3), 1.0 / 30.0) for i in range(6)]
+    sent, st, _ = _run_sim_streamer(monkeypatch, frames, max_fps=30, pace_us=200, stop_after=6)
+    assert [b for _, b, _ in sent] == [0, 1, 2, 3, 4, 5]
+    assert st["skipped"] == 0
+
+
+def test_fractional_fps_cap_delivers_target_rate_and_preserves_gif_hold_frames(monkeypatch):
+    # 1) 30 fps source capped at 20 fps -> sends 2 of every 3 frames (~20 fps, not 15 fps).
+    frames = [(bytes([i % 250]) * 12, 1.0 / 30.0) for i in range(30)]
+    sent, _, _ = _run_sim_streamer(monkeypatch, frames, max_fps=20, pace_us=0, stop_after=10)
+    # 10 frames at 20 fps spans ~0.45 s (9 intervals * 50 ms = 0.45 s).
+    span = sent[-1][0] - sent[0][0]
+    assert 0.40 <= span <= 0.50
+
+    # 2) Short 20 ms frame followed by 5 s hold frame at 10 fps cap -> hold frame MUST be sent + keepalives.
+    hold_gif = [(bytes([1]) * 12, 0.02), (bytes([2]) * 12, 5.0)]
+    sent2, _, _ = _run_sim_streamer(monkeypatch, hold_gif, max_fps=10, pace_us=0, stop_after=4)
+    assert sent2[0][1] == 1
+    assert sent2[1][1] == 2
+    assert sent2[1][0] == pytest.approx(0.10, abs=0.005)
+    # Keepalives of frame 2 follow every ~1.0 s during the 5 s hold.
+    assert sent2[2][1] == 2
+    assert sent2[2][0] - sent2[1][0] == pytest.approx(1.0, abs=0.05)
+
+
+def test_keepalive_does_not_suppress_next_gif_frame(monkeypatch):
+    # Two-frame GIF (1.05 s each) at 10 fps cap: keepalive at 1.0 s must NOT suppress frame 2 at 1.05 s.
+    gif = [(bytes([10]) * 12, 1.05), (bytes([20]) * 12, 1.05)]
+    sent, st, _ = _run_sim_streamer(monkeypatch, gif, max_fps=10, pace_us=0, stop_after=3)
+    # Frame 0 at 0.0s, keepalive of Frame 0 at 1.0s, Frame 1 at 1.05s!
+    assert [b for _, b, _ in sent] == [10, 10, 20]
+    assert st["skipped"] == 0
+
+
+def test_pacing_preserves_gap_after_midframe_stall(monkeypatch):
+    # 4-packet frame (5000 bytes) with 1000 us pacing; simulate 5 ms stall on packet 2.
+    # Packet 3 and packet 4 must STILL be spaced by 1.0 ms each (no catch-up burst).
+    frame = [(bytes([5]) * 5000, 0.2)]
+    sent, _, _ = _run_sim_streamer(monkeypatch, frame, max_fps=0, pace_us=1000,
+                                   stop_after=1, stall_on_pkt=(2, 0.005))
+    pkt_times = sent[0][2]
+    assert len(pkt_times) == 4
+    assert (pkt_times[2] - pkt_times[1]) >= 0.0009
+    assert (pkt_times[3] - pkt_times[2]) >= 0.0009
+
+
+def test_realtime_fps_cap_enforces_interval_after_late_render(monkeypatch):
+    # Realtime source whose first render takes 92 ms at 10 fps cap:
+    # next frame must wait a full 100 ms from actual send (t=0.192, not 0.100).
+    clk_ref = {"clk": None}
+
+    class SlowFirstFrame:
+        realtime_source = True
+        def __iter__(self):
+            clk_ref["clk"]["t"] += 0.092
+            while True:
+                yield bytes([3]) * 12, 0.02
+
+    # Hook clk via monkeypatched monotonic inside helper:
+    clk = {"t": 0.0}
+    clk_ref["clk"] = clk
+    ev_sent = []
+
+    class FakeEvent:
+        _set = False
+        def set(self): self._set = True
+        def is_set(self): return self._set
+        def wait(self, d=None):
+            if d and d > 0:
+                clk["t"] += d
+            return self._set
+
+    ev = FakeEvent()
+
+    class FakeSock:
+        def setsockopt(self, *_): pass
+        def close(self): pass
+        def sendto(self, pkt, addr):
+            ev_sent.append(clk["t"])
+            if len(ev_sent) >= 3:
+                ev.set()
+
+    monkeypatch.setattr(core.time, "monotonic", lambda: clk["t"])
+    monkeypatch.setattr(core.time, "perf_counter", lambda: clk["t"])
+    monkeypatch.setattr(core.socket, "socket", lambda *a, **kw: FakeSock())
+    monkeypatch.setattr(core.socket, "gethostbyname", lambda h: "127.0.0.1")
+
+    s = core.Streamer("127.0.0.1", SlowFirstFrame(), lambda: 100, lambda d: None, lambda st: None,
+                      get_max_fps=lambda: 10)
+    s._stop_evt = ev
+    s.run()
+    assert ev_sent[0] == pytest.approx(0.092)
+    assert ev_sent[1] - ev_sent[0] >= 0.099
+    assert ev_sent[2] - ev_sent[1] >= 0.099
+
+
+def test_late_video_frame_enforces_fps_cap_without_burst(monkeypatch):
+    # 30 fps video with a 240 ms cold-start decode delay AND a mid-stream 240 ms decode stall
+    # under max_fps=10 must never emit back-to-back frames (every gap >= 100 ms).
+    clk = {"t": 0.0}
+    sends = []
+
+    class FakeEvent:
+        _set = False
+        def set(self): self._set = True
+        def is_set(self): return self._set
+        def wait(self, d=None):
+            if d and d > 0:
+                clk["t"] += d
+            return self._set
+
+    ev = FakeEvent()
+
+    class SlowVideo:
+        def __iter__(self):
+            clk["t"] += 0.24  # cold-start ffmpeg decode delay
+            for i in range(40):
+                if i == 8:
+                    clk["t"] += 0.24  # mid-stream decode stall
+                yield bytes([i % 250]) * 30, 1.0 / 30.0
+
+    class FakeSock:
+        def setsockopt(self, *_): pass
+        def close(self): pass
+        def sendto(self, pkt, addr):
+            if pkt[0] & core.DDP_FLAG_PUSH:
+                sends.append(clk["t"])
+                if len(sends) >= 6:
+                    ev.set()
+
+    monkeypatch.setattr(core.time, "monotonic", lambda: clk["t"])
+    monkeypatch.setattr(core.socket, "socket", lambda *a, **kw: FakeSock())
+    monkeypatch.setattr(core.socket, "gethostbyname", lambda h: "127.0.0.1")
+
+    s = core.Streamer("127.0.0.1", SlowVideo(), lambda: 100, lambda d: None, lambda st: None,
+                      get_max_fps=lambda: 10)
+    s._stop_evt = ev
+    s.run()
+    assert len(sends) == 6
+    gaps = [b - a for a, b in zip(sends, sends[1:])]
+    assert all(g >= 0.099 for g in gaps), f"Expected >= 100 ms gaps, got {gaps}"
+
+
+def test_windows_pacing_budget_accounts_for_1ms_timer_rounding(monkeypatch):
+    # Simulate Windows 1 ms ceiling sleep quantization on both 256x256@60fps (137 pkts, 200 us)
+    # and 128x128@30fps (35 pkts, 600 us): total pacing waits must stay <= 60% of frame budget.
+    import math
+
+    monkeypatch.setattr(core.os, "name", "nt")
+    for frame_bytes, budget_s, req_pace_us in [
+        (256 * 256 * 3, 1.0 / 60.0, 200),
+        (128 * 128 * 3, 1.0 / 30.0, 600),
+    ]:
+        clk = {"t": 0.0}
+
+        class FakeSock:
+            def sendto(self, pkt, addr): pass
+
+        monkeypatch.setattr(core.time, "monotonic", lambda: clk["t"])
+        s = core.Streamer("127.0.0.1", [], lambda: 100, lambda d: None, lambda st: None,
+                          get_pace_us=lambda p=req_pace_us: p)
+        s._pace_wait = lambda sec: (clk.__setitem__("t", clk["t"] + math.ceil(sec * 1000.0) / 1000.0) or True)
+        s._send_frame(FakeSock(), ("127.0.0.1", core.DDP_PORT), bytes(frame_bytes), 1,
+                      frame_budget_s=budget_s)
+        assert clk["t"] <= budget_s * 0.6 + 1e-6, (
+            f"Windows rounded pacing {clk['t']*1000:.1f} ms exceeded 60% of {budget_s*1000:.1f} ms"
+        )
+
+
+def test_partial_ddp_send_counts_packets_without_counting_completed_frame(monkeypatch):
+    # 1) OSError after 2 of 4 packets: records the 2 sent packets/bytes, but 0 completed frames (fps == 0.0).
+    clk = {"t": 10.0}
+    monkeypatch.setattr(core.time, "monotonic", lambda: clk["t"])
+
+    class FailingSock:
+        def __init__(self):
+            self.n = 0
+        def sendto(self, pkt, addr):
+            self.n += 1
+            if self.n == 3:
+                raise OSError("network down")
+
+    s = core.Streamer("127.0.0.1", [], lambda: 100, lambda d: None, lambda st: None,
+                      get_pace_us=lambda: 0)
+    with pytest.raises(OSError):
+        s._send_frame(FailingSock(), ("127.0.0.1", core.DDP_PORT), bytes(5000), 1, frame_budget_s=0.1)
+    st = s.stats()
+    assert st["fps"] == 0.0
+    assert st["pps"] > 0
+    assert st["kbps"] > 0.0
+
+    # 2) Stop interrupting a pacing wait after 1 of 4 packets: records 1 packet, 0 completed frames.
+    class OkSock:
+        def sendto(self, pkt, addr): pass
+
+    s2 = core.Streamer("127.0.0.1", [], lambda: 100, lambda d: None, lambda st: None,
+                       get_pace_us=lambda: 500)
+    s2._pace_wait = lambda sec: False  # interrupted before packet 2
+    s2._send_frame(OkSock(), ("127.0.0.1", core.DDP_PORT), bytes(5000), 1, frame_budget_s=0.1)
+    st2 = s2.stats()
+    assert st2["fps"] == 0.0
+    assert st2["pps"] > 0
+    assert st2["kbps"] > 0.0
