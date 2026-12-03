@@ -7,3 +7,10 @@ dist/
 animations/animartrix_lib.py
 animations/scripts/animartrix_*.py
 .pytest_cache/
+
+# Local secrets / runtime data (normally stored in %APPDATA% or ProgramData; never commit)
+settings.json
+settings.json.*
+password.txt
+.env
+.env.*
