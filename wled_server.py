@@ -31,6 +31,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -145,10 +146,12 @@ class Controller:
         self._stop_evt = threading.Event()
 
     # ---- persistence ----
-    def save(self):
+    def save(self, raise_error=True, receivers=None):
         with self.lock:
-            self.settings["receivers"] = self.receivers
-            core.write_settings(self.settings)
+            doc = dict(self.settings, receivers=self.receivers if receivers is None else receivers)
+            core.write_settings(doc, raise_error=raise_error)
+            if receivers is None:
+                self.settings["receivers"] = self.receivers
 
     def by_id(self, rid):
         for r in self.receivers:
@@ -157,21 +160,88 @@ class Controller:
         return None
 
     # ---- state for the page ----
+    def _queue_release(self, host, moonlight, stream_layer, effects_layer, turn_off, token,
+                       streamer=None, sync=False):
+        if not host:
+            return
+        def do_release():
+            if streamer is not None:
+                streamer.join(timeout=2)
+            with core.host_lock(host):
+                if not core.host_owned_by(host, token):
+                    return
+                if moonlight:
+                    # MoonLight holds the last frame, so switch back to its own effects layer
+                    for _ in range(3):
+                        if not core.host_owned_by(host, token):
+                            return
+                        try:
+                            core.ml_switch_to_effects(host, stream_layer, effects_layer)
+                            if turn_off and core.host_owned_by(host, token):
+                                core.wled_post_state(host, {"on": False})
+                            break
+                        except Exception:
+                            time.sleep(1)
+                    return
+                state = {"live": False}
+                if turn_off:
+                    state["on"] = False
+                for _ in range(3):
+                    if not core.host_owned_by(host, token):
+                        return
+                    try:
+                        core.wled_post_state(host, state)
+                        break
+                    except Exception:
+                        time.sleep(1)
+        if sync:
+            do_release()
+        else:
+            t = threading.Thread(target=do_release, daemon=True)
+            t.start()
+            self._release_threads = [x for x in self._release_threads if x.is_alive()] + [t]
+
+    def _alive(self, rt, r=None):
+        if rt.streamer is None:
+            return False
+        if rt.streamer.is_alive():
+            return True
+        # Worker exited unexpectedly (e.g. unhandled source/script error): surface real error
+        # and release the device so MoonLight doesn't stay stuck on the last frame.
+        if getattr(rt.streamer, "error", None) and not rt.status.startswith("Error:"):
+            rt.status = f"Error: {rt.streamer.error}"
+        rt.streamer = None
+        rt.started_by_schedule = False
+        rt.latest_frame = None
+        if r is not None and rt.needs_release and r.get("host"):
+            rt.needs_release = False
+            rt.gen += 1
+            tok = (r["id"], rt.gen, "crash")
+            core.claim_host(r["host"], tok)
+            self._queue_release(r["host"], r["device"] == "moonlight",
+                                r["ml_stream_layer"], r["ml_effects_layer"],
+                                r["stop_action"] == "off", tok)
+        return False
+
     def status_of(self, r):
-        out = self._status_of(r)
-        out["running"] = self.runtime[r["id"]].streamer is not None   # streaming, or retrying after an error
+        rt = self.runtime[r["id"]]
+        alive = self._alive(rt, r)
+        out = self._status_of(r, alive)
+        out["running"] = alive or rt.starting
         return out
 
-    def _status_of(self, r):
+    def _status_of(self, r, alive=None):
         rt = self.runtime[r["id"]]
-        if rt.streamer:
-            net = rt.status.startswith(("Network", "MoonLight")) or \
+        if alive is None:
+            alive = self._alive(rt, r)
+        if alive or rt.starting:
+            net = rt.status.startswith(("Network", "MoonLight", "Error:", "Folder:")) or \
                 (rt.status.startswith("YouTube") and "retrying" in rt.status)
             if rt.status.startswith("YouTube") and not net:     # looking up / downloading
                 return {"state": "streaming", "text": rt.status[len("YouTube: "):].capitalize()}
             return {"state": "error" if net else "streaming",
                     "text": rt.status if net else ("Streaming (schedule)" if rt.started_by_schedule else "Streaming")}
-        if rt.status.startswith(("Can't", "Schedule couldn't")):
+        if rt.status.startswith(("Can't", "Schedule couldn't", "Error:")):
             return {"state": "error", "text": rt.status}
         if r["schedule_enabled"]:
             return {"state": "waiting", "text": f"Waiting for {r['on_time']}"}
@@ -180,27 +250,36 @@ class Controller:
     def state(self):
         with self.lock:
             out = []
+            streaming = 0
             for r in self.receivers:
                 d = public_receiver(r)
-                d["status"] = self.status_of(r)
+                st = self.status_of(r)
+                if st["running"]:
+                    streaming += 1
+                d["status"] = st
                 d["content"] = core.content_label(r)
                 d["schedule_text"] = core.schedule_summary(r)
                 d["file_name"] = os.path.basename(r["file"]) if r["file"] else ""
                 out.append(d)
-            return {"receivers": out, "streaming": sum(1 for rt in self.runtime.values() if rt.streamer)}
+            return {"receivers": out, "streaming": streaming}
 
     # ---- editing ----
     def add(self, data):
         with self.lock:
             r = core.normalize_receiver(self._clean(data), len(self.receivers))   # gets a new id
+            if r.get("source") == "animation":
+                r["animation"] = core.validate_animation(r.get("animation"))
+            # Persist before mutating in-memory state so a disk error doesn't leave unsaved duplicates.
+            self.save(receivers=self.receivers + [r])
             self.receivers.append(r)
+            self.settings["receivers"] = self.receivers
             self.runtime[r["id"]] = core.Runtime()
-            self.save()
             return r
 
     def update(self, rid, data):
         """Change some or all settings. A running stream restarts if its address
         or content changed; brightness and the like apply live."""
+        release_info = None
         with self.lock:
             r = self.by_id(rid)
             if r is None:
@@ -209,21 +288,51 @@ class Controller:
             merged.update(self._clean(data))
             new = core.normalize_receiver(merged, self.receivers.index(r))
             new["id"] = rid
+            # Only require the script to exist when animation or source is actually being changed,
+            # so receivers referencing a removed optional pack can still edit name/brightness.
+            if new.get("source") == "animation" and ("animation" in data or "source" in data):
+                new["animation"] = core.validate_animation(new.get("animation"))
+            # Persist before stopping/mutating live state so a failed write never breaks a stream.
+            proposed = [new if x is r else x for x in self.receivers]
+            self.save(receivers=proposed)
             rt = self.runtime[rid]
-            restart = rt.streamer and any(new[k] != r[k] for k in RESTART_KEYS)
+            alive = self._alive(rt, r)
+            active = alive or rt.starting
+            restart = active and any(new[k] != r[k] for k in RESTART_KEYS)
+            device_changed = active and any(new[k] != r[k] for k in ("host", "device", "ml_stream_layer"))
+            same_host_layer_change = (device_changed and new["host"] == r["host"]
+                                      and new["device"] == "moonlight" and r["device"] == "moonlight")
             sched_changed = any(new[k] != r[k] for k in ("schedule_enabled", "on_time", "off_time", "days"))
-            r.clear()
-            r.update(new)                       # in place: a running stream reads brightness from it
-            if sched_changed:
-                rt.schedule_was_active = None
+            by_sched = rt.started_by_schedule
             if restart:
-                by_sched = rt.started_by_schedule
+                # Stop using the OLD receiver config first so an old host / MoonLight stream layer
+                # is cleanly released before we switch to the new target.
+                old_host, old_ml = r["host"], r["device"] == "moonlight"
+                old_stream, old_effects = r["ml_stream_layer"], r["ml_effects_layer"]
+                was_streaming = alive or rt.needs_release
                 self.stop(rid, release=False)
-                self.start(rid, from_schedule=by_sched)
-            self.save()
+                if device_changed and was_streaming and old_host:
+                    old_tok = (rid, rt.gen, "edit_old")
+                    core.claim_host(old_host, old_tok)
+                    release_info = (old_host, old_ml, old_stream, old_effects, old_tok, same_host_layer_change)
+            # Never r.clear(): a running Streamer reads r["brightness"] concurrently.
+            r.update(new)
+            for stale in [k for k in list(r) if k not in new]:
+                del r[stale]
+            self.settings["receivers"] = self.receivers
+            if sched_changed:
+                rt.sched_ver += 1
+                rt.schedule_was_active = None
+                rt.schedule_retry_at = 0.0
+        if release_info is not None:
+            oh, oml, os_l, oe_l, otok, sync = release_info
+            self._queue_release(oh, oml, os_l, oe_l, False, otok, sync=sync)
+        if restart:
+            self.start(rid, from_schedule=by_sched)
         if sched_changed:
             self.check_schedules()
-        return r
+        with self.lock:
+            return dict(r)
 
     def delete(self, rid):
         with self.lock:
@@ -253,6 +362,15 @@ class Controller:
             elif isinstance(default, str):
                 v = str(v)
             out[k] = v
+        if "host" in out and out["host"]:
+            out["host"] = core.http_host(out["host"])
+        if "animation" in out and out["animation"]:
+            anim = out["animation"].strip()
+            if "/" in anim or "\\" in anim or os.sep in anim or anim in (".", "..") or not anim.endswith(".py"):
+                raise ValueError("Animation must be a listed .py script name.")
+            if out.get("source") == "animation":
+                anim = core.validate_animation(anim)
+            out["animation"] = anim
         if "file" in out and out["file"] and not os.path.isabs(out["file"]):
             out["file"] = os.path.join(MEDIA_DIR, os.path.basename(out["file"]))
         if out.get("file") and not core.path_allowed(out["file"]):
@@ -280,45 +398,77 @@ class Controller:
             rt = self.runtime.get(rid)
             if not r or not rt:
                 return "No such receiver."
-            if rt.streamer:
+            if self._alive(rt, r) or rt.starting:
                 return None
-            try:
-                if not r["host"]:
-                    raise ValueError("No IP address set.")
-                size = core.canvas_size(r)
-                mapper = core.get_mapper(r)
-                source = core.open_receiver_source(r, size)
-            except Exception as err:
-                msg = str(err)
+            if not r["host"]:
+                msg = "No IP address set."
                 rt.status = ("Schedule couldn't start: " if from_schedule else "Can't start: ") + msg
                 return msg
-            host = r["host"]
-            moonlight = r["device"] == "moonlight"
-            stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
+            snap = dict(r)
+            rt.gen += 1
+            start_gen = rt.gen
+            rt.starting = True
+            rt.started_by_schedule = from_schedule
+            rt.status = "Starting…"
+        # Open/decode source outside the controller lock so large GIFs don't block the server.
+        try:
+            size = core.canvas_size(snap)
+            mapper = core.get_mapper(snap)
+            source = core.open_receiver_source(snap, size)
+        except Exception as err:
+            msg = str(err)
+            with self.lock:
+                rt2 = self.runtime.get(rid)
+                if rt2 and rt2.gen == start_gen:
+                    rt2.starting = False
+                    rt2.started_by_schedule = False
+                    rt2.status = ("Schedule couldn't start: " if from_schedule else "Can't start: ") + msg
+            return msg
+
+        with self.lock:
+            r = self.by_id(rid)
+            rt = self.runtime.get(rid)
+            if not r or not rt or rt.gen != start_gen or self._alive(rt, r):
+                if rt and rt.gen == start_gen:
+                    rt.starting = False
+                return None
+            rt.starting = False
+            rt.needs_release = True
+            host = snap["host"]
+            moonlight = snap["device"] == "moonlight"
+            stream_layer, effects_layer = snap["ml_stream_layer"], snap["ml_effects_layer"]
+            start_tok = (rid, start_gen, "start")
+            core.claim_host(host, start_tok)
 
             def turn_on():
-                try:
-                    # lor 0 = make sure a leftover "live override" doesn't hide the stream
-                    core.wled_post_state(host, {"on": True} if moonlight else {"on": True, "lor": 0})
-                except Exception:
-                    pass
-                if moonlight:
-                    # MoonLight: show the stream layer alone (live only - nothing saved on the device)
+                with core.host_lock(host):
+                    if rt.gen != start_gen or not core.host_owned_by(host, start_tok):
+                        return
                     try:
-                        core.ml_switch_to_stream(host, stream_layer, effects_layer)
-                    except Exception as err:
-                        rt.status = (f"MoonLight didn't switch layers ({err}) - check the layer names "
-                                     f"“{stream_layer}” / “{effects_layer}” in Edit")
+                        # lor 0 = make sure a leftover "live override" doesn't hide the stream
+                        core.wled_post_state(host, {"on": True} if moonlight else {"on": True, "lor": 0})
+                    except Exception:
+                        pass
+                    if moonlight and rt.gen == start_gen and core.host_owned_by(host, start_tok):
+                        # MoonLight: show the stream layer alone (live only - nothing saved on the device)
+                        try:
+                            core.ml_switch_to_stream(host, stream_layer, effects_layer)
+                        except Exception as err:
+                            if rt.gen == start_gen:
+                                rt.status = (f"MoonLight didn't switch layers ({err}) - check the layer names "
+                                             f"“{stream_layer}” / “{effects_layer}” in Edit")
             threading.Thread(target=turn_on, daemon=True).start()
             rt.frame_size = size
             rt.status = "Starting…"
             rt.started_by_schedule = from_schedule
             rt.streamer = core.Streamer(host, source,
-                                        get_brightness=lambda r=r: r["brightness"],
-                                        on_frame=lambda data, rt=rt: setattr(rt, "latest_frame", data),
-                                        on_status=lambda text, rt=rt: (None if text.startswith("Streaming")
-                                                                       and rt.status.startswith("MoonLight")
-                                                                       else setattr(rt, "status", text)),
+                                        get_brightness=lambda r=r: r.get("brightness", 100),
+                                        on_frame=lambda data, rt=rt, g=start_gen: (
+                                            setattr(rt, "latest_frame", data) if rt.gen == g else None),
+                                        on_status=lambda text, rt=rt, g=start_gen: (
+                                            None if rt.gen != g or (text.startswith("Streaming")
+                                                                    and rt.status.startswith("MoonLight"))
+                                            else setattr(rt, "status", text)),
                                         mapper=mapper)
             rt.streamer.start()
             return None
@@ -327,44 +477,30 @@ class Controller:
         with self.lock:
             r = self.by_id(rid)
             rt = self.runtime.get(rid)
-            if not r or not rt or not rt.streamer:
+            if not r or not rt or not (rt.streamer or rt.starting or rt.needs_release):
                 return
             streamer = rt.streamer
-            streamer.stop()
+            if streamer:
+                streamer.stop()
+            was_started = streamer is not None or rt.needs_release
+            rt.gen += 1
+            stop_gen = rt.gen
             rt.streamer = None
+            rt.starting = False
+            rt.needs_release = False
             rt.started_by_schedule = False
             rt.status = "Stopped"
             rt.latest_frame = None
             host, turn_off = r["host"], r["stop_action"] == "off"
             moonlight = r["device"] == "moonlight"
             stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
-        if release and host:
-            def do_release():
-                streamer.join(timeout=2)
-                if moonlight:
-                    # MoonLight holds the last frame, so switch back to its own effects layer
-                    for _ in range(3):
-                        try:
-                            core.ml_switch_to_effects(host, stream_layer, effects_layer)
-                            if turn_off:
-                                core.wled_post_state(host, {"on": False})
-                            break
-                        except Exception:
-                            time.sleep(1)
-                    return
-                state = {"live": False}
-                if turn_off:
-                    state["on"] = False
-                for _ in range(3):
-                    try:
-                        core.wled_post_state(host, state)
-                        break
-                    except Exception:
-                        time.sleep(1)
-            t = threading.Thread(target=do_release, daemon=True)
-            t.start()
-            self._release_threads = [x for x in self._release_threads if x.is_alive()] + [t]
-        else:
+            stop_tok = (rid, stop_gen, "stop")
+            if release and was_started and host:
+                core.claim_host(host, stop_tok)
+        if release and was_started and host:
+            self._queue_release(host, moonlight, stream_layer, effects_layer, turn_off, stop_tok,
+                                streamer=streamer)
+        elif streamer is not None:
             streamer.join(timeout=2)
 
     def start_all(self):
@@ -382,32 +518,54 @@ class Controller:
     # ---- schedules ----
     def check_schedules(self):
         now = core.dt.datetime.now()
+        mono = time.monotonic()
         with self.lock:
-            for r in list(self.receivers):
-                rt = self.runtime[r["id"]]
-                if not r["schedule_enabled"]:
-                    rt.schedule_was_active = None
-                    continue
-                try:
-                    active = core.in_schedule(now, core.parse_hhmm(r["on_time"]), core.parse_hhmm(r["off_time"]),
-                                              r["days"])
-                except ValueError:
+            items = [(r["id"], dict(r), self.runtime[r["id"]], self.runtime[r["id"]].sched_ver)
+                     for r in list(self.receivers)]
+        for rid, r, rt, ver in items:
+            if not r["schedule_enabled"]:
+                with self.lock:
+                    if rt.sched_ver == ver:
+                        rt.schedule_was_active = None
+                        rt.schedule_retry_at = 0.0
+                continue
+            try:
+                active = core.in_schedule(now, core.parse_hhmm(r["on_time"]), core.parse_hhmm(r["off_time"]),
+                                          r["days"])
+            except ValueError:
+                continue
+            action = None
+            with self.lock:
+                if rt.sched_ver != ver:
                     continue
                 if active != rt.schedule_was_active:
-                    if active:
-                        self.start(r["id"], from_schedule=True)
-                    elif rt.schedule_was_active:
-                        self.stop(r["id"])
-                    rt.schedule_was_active = active
+                    if active and mono >= rt.schedule_retry_at:
+                        action = "start"
+                    elif not active:
+                        if rt.schedule_was_active:
+                            action = "stop"
+                        rt.schedule_was_active = False
+                        rt.schedule_retry_at = 0.0
+            if action == "start":
+                err = self.start(rid, from_schedule=True)
+                with self.lock:
+                    if rt.sched_ver == ver:
+                        if err:
+                            rt.schedule_retry_at = mono + 30.0     # retry failed scheduled start
+                        else:
+                            rt.schedule_was_active = True
+                            rt.schedule_retry_at = 0.0
+            elif action == "stop":
+                self.stop(rid)
 
     def run_background(self):
         """Start-on-launch receivers, then check the schedules every 5 seconds."""
         def loop():
             time.sleep(1.0)
             with self.lock:
-                for r in self.receivers:
-                    if r["stream_on_launch"] and not r["schedule_enabled"]:
-                        self.start(r["id"], from_schedule=True)
+                launch_ids = [r["id"] for r in self.receivers if r["stream_on_launch"] and not r["schedule_enabled"]]
+            for rid in launch_ids:
+                self.start(rid, from_schedule=True)
             while not self._stop_evt.is_set():
                 try:
                     self.check_schedules()
@@ -422,7 +580,7 @@ class Controller:
         deadline = time.monotonic() + 4
         for t in self._release_threads:
             t.join(timeout=max(0, deadline - time.monotonic()))
-        self.save()
+        self.save(raise_error=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -432,10 +590,12 @@ _anim_cache = {"key": None, "list": None}
 
 
 def animations_json():
-    names = core.animation_list()
-    key = tuple(n for _, n, _ in names)
+    sc = core.scripting()
+    scripts = sc.list_scripts()
+    key = tuple((p, os.path.getmtime(p)) if os.path.isfile(p) else (p, None) for _, p in scripts)
     if _anim_cache["key"] == key:
         return _anim_cache["list"]
+    names = core.animation_list()
     out = []
     for title, name, group in names:
         try:
@@ -472,7 +632,8 @@ class PreviewSessions:
     def create(self, name, params, size, mapper=None, gen=None):
         w, h = size
         if gen is None:
-            gen = core.scripting().ScriptGen({"file": name, "params": dict(params or {})}, w, h)
+            safe_name = core.validate_animation(name)
+            gen = core.scripting().ScriptGen({"file": safe_name, "params": dict(params or {})}, w, h)
             if gen.ns is None:
                 raise ValueError(gen.error or "Couldn't load that animation")
         sid = os.urandom(6).hex()
@@ -493,10 +654,11 @@ class PreviewSessions:
         with s["lock"]:
             s["used"] = time.monotonic()
             bgr = s["gen"].frame(s["used"] - s["t0"])
+            err = getattr(s["gen"], "error", "") or ""
         data = bgr[:, :, ::-1].tobytes()
         if s["mapper"]:
             data = s["mapper"].masked(data)          # what the cube can show (corners stay dark)
-        return data, (bgr.shape[1], bgr.shape[0])
+        return data, (bgr.shape[1], bgr.shape[0]), err
 
     def drop(self, sid):
         with self.lock:
@@ -666,6 +828,8 @@ def browse(folder="", file=""):
         if e.name.startswith("."):
             continue
         try:
+            if not core.path_allowed(e.path):
+                continue
             if e.is_dir():
                 folders.append({"name": e.name, "path": e.path})
             elif e.is_file():
@@ -691,8 +855,7 @@ def path_thumb(path):
         if len(_thumbs) > 600:
             _thumbs.clear()
         try:
-            src = core.open_source(path, (96, 96), "contain")
-            data, _ = next(iter(src))
+            data = core.load_first_frame(path, (96, 96), "contain")
             _thumbs[key] = png_of(data, (96, 96), 96)
         except Exception:
             _thumbs[key] = None
@@ -701,11 +864,10 @@ def path_thumb(path):
 
 def media_thumb(name):
     p = os.path.join(MEDIA_DIR, os.path.basename(name))
-    if not os.path.isfile(p):
+    if not core.path_allowed(p) or not os.path.isfile(p):
         return None
     try:
-        src = core.open_source(p, (96, 96), "contain")
-        data, _ = next(iter(src))
+        data = core.load_first_frame(p, (96, 96), "contain")
     except Exception:
         return None
     return png_of(data, (96, 96), 96)
@@ -722,20 +884,32 @@ PASSWORD = None
 class Handler(BaseHTTPRequestHandler):
     server_version = "WLEDStreamer"
     protocol_version = "HTTP/1.1"
+    SOCKET_TIMEOUT = 30
+
+    def setup(self):
+        super().setup()
+        try:
+            self.connection.settimeout(self.SOCKET_TIMEOUT)
+        except OSError:
+            pass
 
     def log_message(self, fmt, *args):            # quiet; errors still print
         pass
 
     # ---- helpers ----
-    def _send(self, code, body=b"", ctype="application/json", headers=None):
+    def _send(self, code, body=b"", ctype="application/json", headers=None, close=False):
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
         elif isinstance(body, str):
             body = body.encode()
+        if close:
+            self.close_connection = True
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if close:
+            self.send_header("Connection", "close")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -743,8 +917,12 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _json_body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 1024 * 1024:
+        raw_len = self.headers.get("Content-Length")
+        try:
+            n = int(raw_len) if raw_len is not None else 0
+        except ValueError:
+            raise ValueError("Invalid Content-Length")
+        if n < 0 or n > 1024 * 1024:
             raise ValueError("Request too large")
         raw = self.rfile.read(n) if n else b"{}"
         return json.loads(raw.decode() or "{}")
@@ -755,16 +933,36 @@ class Handler(BaseHTTPRequestHandler):
         h = self.headers.get("Authorization", "")
         if h.startswith("Basic "):
             try:
-                user_pw = base64.b64decode(h[6:]).decode()
-                return hmac.compare_digest(user_pw.split(":", 1)[-1], PASSWORD)
+                user_pw = base64.b64decode(h[6:]).decode("utf-8")
+                pw = user_pw.split(":", 1)[-1]
+                return hmac.compare_digest(pw.encode("utf-8"), PASSWORD.encode("utf-8"))
             except Exception:
                 return False
         return False
 
+    def _origin_ok(self, method):
+        if method in ("GET", "HEAD"):
+            return True
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sfs == "cross-site":
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            if origin == "null":
+                return False
+            host = (self.headers.get("Host") or "").strip().lower()
+            parsed = urllib.parse.urlsplit(origin)
+            if not host or (parsed.netloc or "").lower() != host:
+                return False
+        return True
+
     def _route(self, method):
         if not self._authorized():
             self._send(401, {"error": "password needed"},
-                       headers={"WWW-Authenticate": 'Basic realm="WLED Streamer"'})
+                       headers={"WWW-Authenticate": 'Basic realm="WLED Streamer"'}, close=True)
+            return
+        if not self._origin_ok(method):
+            self._send(403, {"error": "cross-origin request blocked"}, close=True)
             return
         url = urllib.parse.urlparse(self.path)
         path, query = url.path, urllib.parse.parse_qs(url.query)
@@ -775,20 +973,20 @@ class Handler(BaseHTTPRequestHandler):
                 m = re.fullmatch(pattern, path)
                 if m:
                     return fn(self, query, *m.groups())
-            self._send(404, {"error": "not found"})
+            self._send(404, {"error": "not found"}, close=True)
         except KeyError:
-            self._send(404, {"error": "no such receiver"})
+            self._send(404, {"error": "no such receiver"}, close=True)
         except ValueError as err:
-            self._send(400, {"error": str(err)})
+            self._send(400, {"error": str(err)}, close=True)
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            self.close_connection = True
         except Exception as err:
             import traceback
             traceback.print_exc()
             try:
-                self._send(500, {"error": f"{type(err).__name__}: {err}"})
+                self._send(500, {"error": f"{type(err).__name__}: {err}"}, close=True)
             except Exception:
-                pass
+                self.close_connection = True
 
     def do_GET(self):
         self._route("GET")
@@ -979,7 +1177,9 @@ class Handler(BaseHTTPRequestHandler):
         if res is None:
             self._send(404, {"error": "preview expired"})
             return
-        self._send(200, png_of(*res), "image/png")
+        data, size, err = res
+        headers = {"X-Preview-Error": urllib.parse.quote(err[:300])} if err else None
+        self._send(200, png_of(data, size), "image/png", headers=headers)
 
     def api_preview_drop(self, q, sid):
         PREVIEWS.drop(sid)
@@ -1005,24 +1205,34 @@ class Handler(BaseHTTPRequestHandler):
         ext = os.path.splitext(name)[1].lower()
         if not name or ext not in core.IMAGE_EXTS | core.VIDEO_EXTS:
             raise ValueError("Upload a GIF, image or video file.")
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("Invalid Content-Length.")
         if n <= 0 or n > MAX_UPLOAD:
             raise ValueError("File is empty or too big (1 GB max).")
         os.makedirs(MEDIA_DIR, exist_ok=True)
         dest = os.path.join(MEDIA_DIR, name)
-        tmp = dest + ".part"
+        tmp = f"{dest}.{uuid.uuid4().hex[:8]}.part"
         left = n
-        with open(tmp, "wb") as f:
-            while left:
-                chunk = self.rfile.read(min(left, 1 << 20))
-                if not chunk:
-                    break
-                f.write(chunk)
-                left -= len(chunk)
-        if left:
-            os.remove(tmp)
-            raise ValueError("Upload was cut off.")
-        os.replace(tmp, dest)
+        try:
+            with open(tmp, "wb") as f:
+                while left:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    left -= len(chunk)
+            if left:
+                raise ValueError("Upload was cut off.")
+            os.replace(tmp, dest)
+        except BaseException:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            raise
         self._send(200, {"ok": True, "name": name, "path": dest})
 
     def api_media_thumb(self, q, name):
@@ -1139,6 +1349,14 @@ def main():
         return 1
 
 
+def _read_password_file(path):
+    with open(path, "r", encoding="utf-8-sig") as f:
+        pw = f.read().rstrip("\r\n")
+    if not pw:
+        raise ValueError(f"Password file is empty: {path}")
+    return pw
+
+
 def _main(interactive):
     global CTRL, PASSWORD
     ap = argparse.ArgumentParser(description="WLED Streamer web server")
@@ -1146,11 +1364,13 @@ def _main(interactive):
     ap.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all)")
     ap.add_argument("--password", default=os.environ.get("WLEDSTREAMER_PASSWORD") or None,
                     help="ask for this password in the browser (user name: anything)")
+    ap.add_argument("--password-file", default=None,
+                    help="read the browser password from a protected file instead of the command line")
     ap.add_argument("--data", help="folder for settings, media and your animations")
     ap.add_argument("--log", action="store_true", help="write messages to server.log in the data folder "
                                                      "(for running in the background with no console)")
     args = ap.parse_args()
-    PASSWORD = args.password
+    PASSWORD = _read_password_file(args.password_file) if args.password_file else args.password
     if args.log or sys.stdout is None:          # pythonw / a windowless .exe has no console at all
         os.makedirs(core.SETTINGS_DIR, exist_ok=True)
         log_path = os.path.join(core.SETTINGS_DIR, "server.log")

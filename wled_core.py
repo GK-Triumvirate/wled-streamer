@@ -116,6 +116,30 @@ def load_image_frames(path, size, fit):
     return frames
 
 
+def load_first_frame(path, size, fit):
+    """Decode only the first frame of an image or video (fast thumbnail generation)."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in IMAGE_EXTS:
+        with Image.open(path) as im:
+            im.seek(0)
+            return fit_frame(im, size, fit)
+    try:
+        import cv2
+    except ImportError:
+        raise RuntimeError("Video files need OpenCV.\n\nRun:  pip install opencv-python")
+    cap = cv2.VideoCapture(path)
+    try:
+        if not cap.isOpened():
+            raise ValueError("Could not open this video file.")
+        ok, bgr = cap.read()
+        if not ok:
+            raise ValueError("No frames could be read from this video.")
+        img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        return fit_frame(img, size, fit)
+    finally:
+        cap.release()
+
+
 class VideoSource:
     """Decodes a video on the fly so long files don't fill memory."""
 
@@ -174,6 +198,20 @@ def scripting():
 _anim_info_cache = {}
 
 
+def validate_animation(name):
+    """Return canonical basename if `name` is a listed animation script, else raise ValueError."""
+    sc = scripting()
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Unknown animation.")
+    name = name.strip()
+    if "/" in name or "\\" in name or os.sep in name or name in (".", ".."):
+        raise ValueError("Animation must be a listed script name.")
+    path = sc.resolve_listed(name)
+    if not path:
+        raise ValueError(f"Unknown animation: {name}")
+    return os.path.basename(path)
+
+
 def animation_list():
     """[(title, file name, group)] for the animation picker."""
     out = []
@@ -186,7 +224,11 @@ def animation_list():
 def animation_info(name):
     """title / about / params for an animation (cached by file and modified time)."""
     sc = scripting()
-    path = sc.resolve(name)
+    path = sc.resolve_listed(name)
+    if not path:
+        base = os.path.basename(str(name or ""))
+        return {"title": os.path.splitext(base)[0].replace("_", " ").capitalize() or "Animation",
+                "about": "", "params": {}, "error": f"Unknown animation: {base}"}
     try:
         key = (path, os.path.getmtime(path))
     except OSError:
@@ -207,9 +249,10 @@ class AnimationSource:
     """Endless frames from an animation script, at a steady frame rate."""
 
     def __init__(self, name, params, size, fps):
-        self.gen = scripting().ScriptGen({"file": name, "params": dict(params or {})}, size[0], size[1])
+        safe_name = validate_animation(name)
+        self.gen = scripting().ScriptGen({"file": safe_name, "params": dict(params or {})}, size[0], size[1])
         if self.gen.ns is None:
-            raise ValueError(self.gen.error or f"Couldn't load animation {name}")
+            raise ValueError(self.gen.error or f"Couldn't load animation {safe_name}")
         self.fps = max(1, min(60, int(fps or 30)))
 
     def __iter__(self):
@@ -1981,6 +2024,13 @@ class FolderSource:
                 self.on_status(f"Folder: no GIFs or videos in {where}")
                 self.stop_evt.wait(10)
                 return
+            if not path_allowed(path):
+                tried += 1
+                if tried > 50:
+                    self.on_status("Folder: no approved files could be opened")
+                    self.stop_evt.wait(10)
+                    return
+                continue
             self.last = path
             try:
                 src = open_source(path, self.size, self.fit)
@@ -1991,7 +2041,6 @@ class FolderSource:
                     self.stop_evt.wait(10)
                     return
                 continue
-            tried = 0
             self.current = os.path.basename(path)
             t0, frames = time.monotonic(), 0
             while time.monotonic() - t0 < self.seconds and not self.stop_evt.is_set():
@@ -2005,7 +2054,14 @@ class FolderSource:
                 if got == 0:
                     break                                          # unreadable file: move on
             if frames:
+                tried = 0
                 self.on_status("Streaming")
+            else:
+                tried += 1
+                if tried > 50:
+                    self.on_status("Folder: none of the files could be opened")
+                    self.stop_evt.wait(10)
+                    return
 
 
 def _open_base_source(r, size):
@@ -2016,8 +2072,12 @@ def _open_base_source(r, size):
     if r.get("source") == "animation":
         return AnimationSource(r["animation"], (r.get("anim_params") or {}).get(r["animation"], {}),
                                size, r.get("anim_fps", 30))
-    if not r["file"] or not os.path.isfile(r["file"]):
-        raise ValueError(f"File not found: {r['file'] or '(none)'}")
+    if not r["file"]:
+        raise ValueError("File not found: (none)")
+    if not path_allowed(r["file"]):
+        raise ValueError(f"File is not in an approved folder: {r['file']}")
+    if not os.path.isfile(r["file"]):
+        raise ValueError(f"File not found: {r['file']}")
     return open_source(r["file"], size, r["fit"])
 
 
@@ -2054,16 +2114,21 @@ def open_source(path, size, fit):
 # DDP streaming
 # --------------------------------------------------------------------------- #
 def ddp_packets(data, seq):
+    """Split an RGB frame into DDP datagrams, advancing sequence (1..15) per datagram."""
     total = len(data)
+    cur = ((int(seq) - 1) % 15) + 1 if seq else 1
     for offset in range(0, total, DDP_MAX_DATA):
         chunk = data[offset:offset + DDP_MAX_DATA]
         flags = DDP_FLAGS_VER1 | (DDP_FLAG_PUSH if offset + len(chunk) >= total else 0)
-        yield struct.pack("!BBBBLH", flags, seq & 0x0F, DDP_TYPE_RGB8,
+        yield struct.pack("!BBBBLH", flags, cur & 0x0F, DDP_TYPE_RGB8,
                           DDP_ID_DISPLAY, offset, len(chunk)) + chunk
+        cur = cur % 15 + 1
 
 
 class Streamer(threading.Thread):
     """Background thread that loops a source to WLED until stop() is called."""
+
+    KEEPALIVE_INTERVAL = 1.0          # resend slow frames before WLED's ~2.5 s DDP timeout
 
     def __init__(self, host, source, get_brightness, on_frame, on_status, mapper=None):
         super().__init__(daemon=True)
@@ -2071,6 +2136,7 @@ class Streamer(threading.Thread):
         self.get_brightness, self.on_frame, self.on_status = get_brightness, on_frame, on_status
         self._stop_evt = threading.Event()
         self._tables = {}
+        self.error = None
         if hasattr(source, "attach"):         # sources that report progress / can be cancelled
             source.attach(self._stop_evt, on_status)
 
@@ -2078,7 +2144,7 @@ class Streamer(threading.Thread):
         self._stop_evt.set()
 
     def _dim(self, data):
-        b = self.get_brightness()
+        b = max(1, min(100, int(self.get_brightness())))
         if b >= 100:
             return data
         table = self._tables.get(b)
@@ -2086,44 +2152,80 @@ class Streamer(threading.Thread):
             table = self._tables[b] = bytes(v * b // 100 for v in range(256))
         return data.translate(table)
 
+    def _send_frame(self, sock, addr, wire, seq):
+        out = self._dim(wire)
+        n = 0
+        for pkt in ddp_packets(out, seq):
+            sock.sendto(pkt, addr)
+            n += 1
+        next_seq = ((seq - 1 + n) % 15) + 1 if n else seq
+        return out, next_seq
+
     def run(self):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        addr, seq, sent = None, 1, 0
+        sock = None
+        addr, seq, sent, had_net_error = None, 1, 0, False
         next_time = time.monotonic()
         try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             while not self._stop_evt.is_set():
+                yielded = 0
                 for data, delay in self.source:
                     if self._stop_evt.is_set():
                         break
+                    yielded += 1
+                    wire = self.mapper.to_wiring(data) if self.mapper else data
                     try:
                         if addr is None:
                             addr = (socket.gethostbyname(ddp_host(self.host)), DDP_PORT)
-                        wire = self.mapper.to_wiring(data) if self.mapper else data
-                        out = self._dim(wire)
-                        for pkt in ddp_packets(out, seq):
-                            sock.sendto(pkt, addr)
+                        out, seq = self._send_frame(sock, addr, wire, seq)
                         sent += 1
-                        if sent == 1:
+                        if sent == 1 or had_net_error:
+                            had_net_error = False
                             self.on_status(f"Streaming to {addr[0]}")
                     except OSError as err:
                         # Network hiccup (Wi-Fi drop, DNS): wait and retry, don't die.
                         addr = None
+                        had_net_error = True
                         self.on_status(f"Network error, retrying: {err}")
                         if self._stop_evt.wait(3):
                             break
                         next_time = time.monotonic()
                         continue
-                    seq = seq % 15 + 1
                     self.on_frame(self._dim(self.mapper.masked(data)) if self.mapper else out)
                     next_time += delay
-                    wait = next_time - time.monotonic()
-                    if wait > 0:
-                        if self._stop_evt.wait(wait):
+                    while not self._stop_evt.is_set():
+                        wait = next_time - time.monotonic()
+                        if wait <= 0:
+                            if wait < -delay:
+                                next_time = time.monotonic()
                             break
-                    else:
-                        next_time = time.monotonic()
+                        if wait <= self.KEEPALIVE_INTERVAL:
+                            if self._stop_evt.wait(wait):
+                                break
+                            break
+                        if self._stop_evt.wait(self.KEEPALIVE_INTERVAL):
+                            break
+                        try:
+                            if addr is None:
+                                addr = (socket.gethostbyname(ddp_host(self.host)), DDP_PORT)
+                            out, seq = self._send_frame(sock, addr, wire, seq)
+                            if had_net_error:
+                                had_net_error = False
+                                self.on_status(f"Streaming to {addr[0]}")
+                        except OSError as err:
+                            addr = None
+                            had_net_error = True
+                            self.on_status(f"Network error, retrying: {err}")
+                if yielded == 0 and not self._stop_evt.is_set():
+                    if self._stop_evt.wait(2.0):
+                        break
+                    next_time = time.monotonic()
+        except Exception as err:
+            self.error = str(err) or type(err).__name__
+            self.on_status(f"Error: {self.error}")
         finally:
-            sock.close()
+            if sock is not None:
+                sock.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -2195,9 +2297,24 @@ def canvas_size(r):
 # same. Streaming uses a layer of its own: Network Receive set to "mapped by:
 # sender" takes the frame in wiring order, and when that layer is the only one
 # enabled MoonLight sends it to the panels untouched.
+def http_host(host):
+    """Normalized host[:port] for HTTP calls (strips http(s):// and any path/trailing slash)."""
+    h = str(host or "").strip()
+    for scheme in ("http://", "https://"):
+        if h.lower().startswith(scheme):
+            h = h[len(scheme):]
+    h = h.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip()
+    if any(c in h for c in (" ", "\t", "\r", "\n", "@")):
+        raise ValueError("Invalid host address.")
+    return h
+
+
 def _ml_request(host, path, body=None, method="GET", timeout=4):
+    h = http_host(host)
+    if not h:
+        raise ValueError("No host address set.")
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(f"http://{host}{path}", data=data, method=method,
+    req = urllib.request.Request(f"http://{h}{path}", data=data, method=method,
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8") or "{}"
@@ -2286,7 +2403,35 @@ def probe_device(host):
     return res
 
 
-_ml_was_on = {}        # host -> the effect layers that were on when its stream started
+_ml_was_on = {}        # normalized host -> list of effect layers that were on when its stream started
+_ml_lock = threading.Lock()
+_host_locks = {}
+_host_owners = {}
+_host_locks_guard = threading.Lock()
+
+
+def host_lock(host):
+    """Per-device lock to serialize start/stop/release HTTP commands for the same target."""
+    key = http_host(host).lower() if host else ""
+    with _host_locks_guard:
+        lk = _host_locks.get(key)
+        if lk is None:
+            lk = _host_locks[key] = threading.Lock()
+        return lk
+
+
+def claim_host(host, token):
+    """Record that `token` is the latest lifecycle owner for `host`."""
+    key = http_host(host).lower() if host else ""
+    with _host_locks_guard:
+        _host_owners[key] = token
+
+
+def host_owned_by(host, token):
+    """True if no newer start/stop has superseded `token` on `host`."""
+    key = http_host(host).lower() if host else ""
+    with _host_locks_guard:
+        return _host_owners.get(key) == token
 
 
 def ml_switch(host, stream_layer, effects_layer, streaming):
@@ -2296,36 +2441,51 @@ def ml_switch(host, stream_layer, effects_layer, streaming):
     is drawn over or blended with the stream.
     Applied with live=1, so it isn't saved: if the PC or the app stops mid-stream,
     a reboot of the device brings back your own effects."""
+    key = http_host(host)
     try:
-        names = [(n, on) for n, on, _ in (ml_layers(host) or []) if n]
+        raw_layers = ml_layers(key)
     except Exception:
-        names = []
+        raw_layers = None
+    names = [(n, on) for n, on, _ in (raw_layers or []) if n]
+    name_map = dict(names)
     layers = {}
     if streaming:
-        was_on = [n for n, on in names if on and n != stream_layer]
-        if was_on or host not in _ml_was_on:
-            _ml_was_on[host] = was_on
+        if raw_layers is not None:
+            was_on = [n for n, on in names if on and n != stream_layer]
+            stream_already_on = bool(name_map.get(stream_layer, False))
+            with _ml_lock:
+                if was_on:
+                    if key not in _ml_was_on or not _ml_was_on[key]:
+                        _ml_was_on[key] = was_on
+                elif key not in _ml_was_on and not stream_already_on:
+                    # Only treat empty as "device was genuinely dark" when we read the layers
+                    # cleanly and weren't already mid-stream (e.g. after a server restart).
+                    _ml_was_on[key] = []
         for n, _ in names:
             if n != stream_layer:
                 layers[n] = {"enabled": False}
         # the effects layer named in Edit, only if the device has it (or its layers couldn't be read):
         # naming a layer it doesn't have makes MoonLight refuse the whole change
-        if effects_layer and effects_layer != stream_layer and (not names or effects_layer in dict(names)):
+        if effects_layer and effects_layer != stream_layer and (not names or effects_layer in name_map):
             layers[effects_layer] = {"enabled": False}
         layers[stream_layer] = {"enabled": True}
     else:
-        back = _ml_was_on.get(host)
-        if not back:
+        with _ml_lock:
+            saved = list(_ml_was_on[key]) if key in _ml_was_on else None
+        if saved is not None:
+            back = [n for n in saved if not names or n in name_map]
+        else:
             back = [effects_layer] if (effects_layer and effects_layer != stream_layer
-                                       and (not names or effects_layer in dict(names))) else []
+                                       and (not names or effects_layer in name_map)) else []
         layers[stream_layer] = {"enabled": False}
         for n in back:
             if n != stream_layer:
                 layers[n] = {"enabled": True}
     try:
-        res = _ml_request(host, "/api/state?live=1", {"Effects": layers}, "PATCH")
+        res = _ml_request(key, "/api/state?live=1", {"Effects": layers}, "PATCH")
         if not streaming:
-            _ml_was_on.pop(host, None)          # only once they're really back on (release retries)
+            with _ml_lock:
+                _ml_was_on.pop(key, None)          # only once they're really back on (release retries)
         return res
     except urllib.error.HTTPError as err:
         try:
@@ -2347,13 +2507,19 @@ def ml_switch_to_effects(host, stream_layer, effects_layer):
 # WLED JSON API helpers
 # --------------------------------------------------------------------------- #
 def wled_get_info(host, timeout=3):
-    with urllib.request.urlopen(f"http://{host}/json/info", timeout=timeout) as r:
+    h = http_host(host)
+    if not h:
+        raise ValueError("No host address set.")
+    with urllib.request.urlopen(f"http://{h}/json/info", timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
 def wled_post_state(host, state, timeout=3):
+    h = http_host(host)
+    if not h:
+        raise ValueError("No host address set.")
     body = json.dumps(state).encode()
-    req = urllib.request.Request(f"http://{host}/json/state", data=body,
+    req = urllib.request.Request(f"http://{h}/json/state", data=body,
                                  headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         r.read()
@@ -2417,6 +2583,10 @@ def normalize_receiver(r, index=0):
         if k in r:
             out[k] = r[k]
     out["id"] = r.get("id") or uuid.uuid4().hex[:12]
+    try:
+        out["host"] = http_host(out.get("host"))
+    except ValueError:
+        out["host"] = str(out.get("host") or "").strip()
     if not isinstance(out["days"], list) or len(out["days"]) != 7:
         out["days"] = [True] * 7
     out["days"] = [bool(d) for d in out["days"]]
@@ -2472,11 +2642,22 @@ def load_settings():
     try:
         with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         pass
+    except (OSError, ValueError) as err:
+        # Back up a corrupt settings file before the next save can overwrite it.
+        if os.path.isfile(SETTINGS_FILE):
+            bak = f"{SETTINGS_FILE}.corrupt.{int(time.time())}"
+            try:
+                import shutil
+                shutil.copy2(SETTINGS_FILE, bak)
+                print(f"Warning: couldn't read {SETTINGS_FILE} ({err}); backed up to {bak}", flush=True)
+            except OSError:
+                pass
     if not isinstance(data, dict):
         data = {}
     s = dict(APP_DEFAULTS)
+    s["receivers"] = []
     if isinstance(data.get("receivers"), list):
         s["receivers"] = [normalize_receiver(r, i) for i, r in enumerate(data["receivers"]) if isinstance(r, dict)]
     elif data.get("host") or data.get("file"):
@@ -2489,15 +2670,24 @@ def load_settings():
     return s
 
 
-def write_settings(s):
+def write_settings(s, raise_error=False):
+    tmp = f"{SETTINGS_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         os.makedirs(SETTINGS_DIR, exist_ok=True)
-        tmp = SETTINGS_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(s, f, indent=2)
         os.replace(tmp, SETTINGS_FILE)
-    except OSError:
-        pass
+        return True
+    except OSError as err:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        print(f"Warning: couldn't save {SETTINGS_FILE}: {err}", flush=True)
+        if raise_error:
+            raise
+        return False
 
 
 def schedule_summary(r):
@@ -2526,7 +2716,12 @@ class Runtime:
         self.frame_size = None
         self.status = "Idle"
         self.schedule_was_active = None
+        self.schedule_retry_at = 0.0
         self.started_by_schedule = False
+        self.starting = False
+        self.needs_release = False
+        self.sched_ver = 0
+        self.gen = 0
 
 
 def render_preview(frame, frame_size, px):

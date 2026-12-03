@@ -1595,17 +1595,77 @@ class App:
         self.status = ttk.Label(right, text="", wraplength=self.PREVIEW_PX, foreground="gray")
         self.status.pack(anchor="w", pady=(6, 0))
 
+    def _queue_release(self, host, moonlight, stream_layer, effects_layer, turn_off, token, streamer=None):
+        if not host:
+            return
+        def do_release():
+            if streamer is not None:
+                streamer.join(timeout=2)                    # make sure no frame is still in flight
+            with core.host_lock(host):
+                if not core.host_owned_by(host, token):
+                    return
+                if moonlight:
+                    # MoonLight holds the last frame, so switch back to its own effects layer
+                    # (also when turning it off, so they're there when it's switched back on).
+                    for _ in range(3):
+                        if not core.host_owned_by(host, token):
+                            return
+                        try:
+                            ml_switch_to_effects(host, stream_layer, effects_layer)
+                            if turn_off and core.host_owned_by(host, token):
+                                wled_post_state(host, {"on": False})
+                            break
+                        except Exception:
+                            time.sleep(1)
+                    return
+                # {"live": false} tells WLED the stream has ended, so it goes straight
+                # back to its own effects instead of staying in realtime mode.
+                state = {"live": False}
+                if turn_off:
+                    state["on"] = False
+                for _ in range(3):
+                    if not core.host_owned_by(host, token):
+                        return
+                    try:
+                        wled_post_state(host, state)
+                        break
+                    except Exception:
+                        time.sleep(1)
+        t = threading.Thread(target=do_release, daemon=True)
+        t.start()
+        self._release_threads = [x for x in self._release_threads if x.is_alive()] + [t]
+
+    def _alive(self, rt, r=None):
+        if rt.streamer is None:
+            return False
+        if rt.streamer.is_alive():
+            return True
+        if getattr(rt.streamer, "error", None) and not rt.status.startswith("Error:"):
+            rt.status = f"Error: {rt.streamer.error}"
+        rt.streamer = None
+        rt.started_by_schedule = False
+        rt.latest_frame = None
+        if r is not None and rt.needs_release and r.get("host"):
+            rt.needs_release = False
+            rt.gen += 1
+            tok = (r["id"], rt.gen, "crash")
+            core.claim_host(r["host"], tok)
+            self._queue_release(r["host"], r["device"] == "moonlight",
+                                r["ml_stream_layer"], r["ml_effects_layer"],
+                                r["stop_action"] == "off", tok)
+        return False
+
     def status_for(self, r):
         rt = self.runtime[r["id"]]
-        if rt.streamer:
-            problem = rt.status.startswith(("Network", "MoonLight")) or \
+        if self._alive(rt, r):
+            problem = rt.status.startswith(("Network", "MoonLight", "Error:", "Folder:")) or \
                 (rt.status.startswith("YouTube") and "retrying" in rt.status)
             busy = rt.status.startswith("YouTube") and not problem
             text = rt.status if problem or busy else "Streaming"
             if rt.started_by_schedule and not problem:
                 text += " (auto)"
             return text, ("error" if problem else "live")
-        if rt.status.startswith(("Can't", "Schedule couldn't")):
+        if rt.status.startswith(("Can't", "Schedule couldn't", "Error:")):
             return rt.status, "error"
         if r["schedule_enabled"]:
             return f"Waiting for {r['on_time']}", ""
@@ -1636,12 +1696,13 @@ class App:
             b.state(state)
         if r:
             rt = self.runtime[r["id"]]
+            alive = self._alive(rt, r)
             self.preview_title.config(text=f"Preview – {r['name']}")
             self.bri_var.set(r["brightness"])
             self.bri_lbl.config(text=f"{r['brightness']}%")
-            self.start_btn.state(["disabled"] if rt.streamer else ["!disabled"])
-            self.stop_btn.state(["!disabled"] if rt.streamer else ["disabled"])
-            if not rt.streamer:
+            self.start_btn.state(["disabled"] if alive else ["!disabled"])
+            self.stop_btn.state(["!disabled"] if alive else ["disabled"])
+            if not alive:
                 self.preview.configure(image=self._blank)
         else:
             self.preview_title.config(text="Preview")
@@ -1691,15 +1752,32 @@ class App:
             self.save()
             return r["id"]
         rt = self.runtime[r["id"]]
-        restart = rt.streamer and any(result[k] != r[k] for k in self.RESTART_KEYS)
+        alive = self._alive(rt, r)
+        restart = alive and any(result[k] != r[k] for k in self.RESTART_KEYS)
+        device_changed = alive and any(result[k] != r[k] for k in ("host", "device", "ml_stream_layer"))
+        same_host_layer_change = (device_changed and result["host"] == r["host"]
+                                  and result["device"] == "moonlight" and r["device"] == "moonlight")
         sched_changed = any(result[k] != r[k] for k in ("schedule_enabled", "on_time", "off_time", "days"))
+        by_sched = rt.started_by_schedule
+        pre_turn_on = None
+        if restart:
+            old_host, old_ml = r["host"], r["device"] == "moonlight"
+            old_stream, old_effects = r["ml_stream_layer"], r["ml_effects_layer"]
+            self.stop(r["id"], release=False)
+            if device_changed and old_host:
+                if same_host_layer_change:
+                    # Run on the new start's background thread under host_lock so the Tk UI thread never freezes.
+                    pre_turn_on = (old_stream, old_effects)
+                else:
+                    old_tok = (r["id"], rt.gen, "edit_old")
+                    core.claim_host(old_host, old_tok)
+                    self._queue_release(old_host, old_ml, old_stream, old_effects, False, old_tok)
         r.update(result)                                 # in place: the streamer keeps its reference
         if sched_changed:
             rt.schedule_was_active = None
+            rt.schedule_retry_at = 0.0
         if restart:
-            by_sched = rt.started_by_schedule
-            self.stop(r["id"], release=False)
-            self.start(r["id"], from_schedule=by_sched)
+            self.start(r["id"], from_schedule=by_sched, _release_old_layer=pre_turn_on)
         self.refresh_tree()
         self.on_select()
         self.save()
@@ -1753,7 +1831,7 @@ class App:
     def start_all(self, quiet=False):
         problems = []
         for r in self.receivers:
-            if not self.runtime[r["id"]].streamer:
+            if not self._alive(self.runtime[r["id"]], r):
                 err = self.start(r["id"], quiet=True)
                 if err:
                     problems.append(f"{r['name']}: {err}")
@@ -1764,11 +1842,11 @@ class App:
         for r in self.receivers:
             self.stop(r["id"])
 
-    def start(self, rid, from_schedule=False, quiet=False):
+    def start(self, rid, from_schedule=False, quiet=False, _release_old_layer=None):
         """Start one receiver. Returns None on success or an error message."""
         r = self.by_id(rid)
         rt = self.runtime.get(rid)
-        if not r or not rt or rt.streamer:
+        if not r or not rt or self._alive(rt, r):
             return None
         try:
             if not r["host"]:
@@ -1787,31 +1865,48 @@ class App:
         host = r["host"]
         moonlight = r["device"] == "moonlight"
         stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
+        rt.gen += 1
+        start_gen = rt.gen
+        rt.needs_release = True
+        start_tok = (rid, start_gen, "start")
+        core.claim_host(host, start_tok)
 
         def turn_on():
-            try:
-                # lor 0 = make sure a leftover "live override" doesn't hide the stream
-                wled_post_state(host, {"on": True} if moonlight else {"on": True, "lor": 0})
-            except Exception:
-                pass
-            if moonlight:
-                # MoonLight: show the stream layer alone, so the frame goes to the panels untouched
+            with core.host_lock(host):
+                if rt.gen != start_gen or not core.host_owned_by(host, start_tok):
+                    return
+                if _release_old_layer is not None:
+                    old_stream, old_effects = _release_old_layer
+                    try:
+                        ml_switch_to_effects(host, old_stream, old_effects)
+                    except Exception:
+                        pass
                 try:
-                    ml_switch_to_stream(host, stream_layer, effects_layer)
-                except Exception as err:
-                    rt.status = (f"MoonLight didn't switch layers ({err}) - check the layer names "
-                                 f"“{stream_layer}” / “{effects_layer}” in Edit")
+                    # lor 0 = make sure a leftover "live override" doesn't hide the stream
+                    wled_post_state(host, {"on": True} if moonlight else {"on": True, "lor": 0})
+                except Exception:
+                    pass
+                if moonlight and rt.gen == start_gen and core.host_owned_by(host, start_tok):
+                    # MoonLight: show the stream layer alone, so the frame goes to the panels untouched
+                    try:
+                        ml_switch_to_stream(host, stream_layer, effects_layer)
+                    except Exception as err:
+                        if rt.gen == start_gen:
+                            rt.status = (f"MoonLight didn't switch layers ({err}) - check the layer names "
+                                         f"“{stream_layer}” / “{effects_layer}” in Edit")
         threading.Thread(target=turn_on, daemon=True).start()
 
         rt.frame_size = size
         rt.status = "Starting…"
         rt.started_by_schedule = from_schedule
         rt.streamer = Streamer(host, source,
-                               get_brightness=lambda r=r: r["brightness"],
-                               on_frame=lambda data, rt=rt: setattr(rt, "latest_frame", data),
-                               on_status=lambda text, rt=rt: (None if text.startswith("Streaming")
-                                                              and rt.status.startswith("MoonLight")
-                                                              else setattr(rt, "status", text)),
+                               get_brightness=lambda r=r: r.get("brightness", 100),
+                               on_frame=lambda data, rt=rt, g=start_gen: (
+                                   setattr(rt, "latest_frame", data) if rt.gen == g else None),
+                               on_status=lambda text, rt=rt, g=start_gen: (
+                                   None if rt.gen != g or (text.startswith("Streaming")
+                                                           and rt.status.startswith("MoonLight"))
+                                   else setattr(rt, "status", text)),
                                mapper=mapper)
         rt.streamer.start()
         self.refresh_tree()
@@ -1822,11 +1917,15 @@ class App:
     def stop(self, rid, release=True):
         r = self.by_id(rid)
         rt = self.runtime.get(rid)
-        if not r or not rt or not rt.streamer:
+        if not r or not rt or not (rt.streamer or rt.needs_release):
             return
         streamer = rt.streamer
-        streamer.stop()
+        if streamer:
+            streamer.stop()
+        rt.gen += 1
+        stop_gen = rt.gen
         rt.streamer = None
+        rt.needs_release = False
         rt.started_by_schedule = False
         rt.status = "Stopped"
         rt.latest_frame = None
@@ -1834,35 +1933,11 @@ class App:
         moonlight = r["device"] == "moonlight"
         stream_layer, effects_layer = r["ml_stream_layer"], r["ml_effects_layer"]
         if release and host:
-            def do_release():
-                streamer.join(timeout=2)                    # make sure no frame is still in flight
-                if moonlight:
-                    # MoonLight holds the last frame, so switch back to its own effects layer
-                    # (also when turning it off, so they're there when it's switched back on).
-                    for _ in range(3):
-                        try:
-                            ml_switch_to_effects(host, stream_layer, effects_layer)
-                            if turn_off:
-                                wled_post_state(host, {"on": False})
-                            break
-                        except Exception:
-                            time.sleep(1)
-                    return
-                # {"live": false} tells WLED the stream has ended, so it goes straight
-                # back to its own effects instead of staying in realtime mode.
-                state = {"live": False}
-                if turn_off:
-                    state["on"] = False
-                for _ in range(3):
-                    try:
-                        wled_post_state(host, state)
-                        break
-                    except Exception:
-                        time.sleep(1)
-            t = threading.Thread(target=do_release, daemon=True)
-            t.start()
-            self._release_threads = [x for x in self._release_threads if x.is_alive()] + [t]
-        elif not release:
+            stop_tok = (rid, stop_gen, "stop")
+            core.claim_host(host, stop_tok)
+            self._queue_release(host, moonlight, stream_layer, effects_layer, turn_off, stop_tok,
+                                streamer=streamer)
+        elif streamer is not None:
             streamer.join(timeout=2)
         self.refresh_tree()
         self.on_select()
@@ -1906,10 +1981,12 @@ class App:
 
     def check_schedules(self, reschedule=True):
         now = dt.datetime.now()
+        mono = time.monotonic()
         for r in list(self.receivers):
             rt = self.runtime[r["id"]]
             if not r["schedule_enabled"]:
                 rt.schedule_was_active = None
+                rt.schedule_retry_at = 0.0
                 continue
             try:
                 active = in_schedule(now, parse_hhmm(r["on_time"]), parse_hhmm(r["off_time"]), r["days"])
@@ -1919,10 +1996,18 @@ class App:
             # the middle of a window is respected until the next change.
             if active != rt.schedule_was_active:
                 if active:
-                    self.start(r["id"], from_schedule=True)
-                elif rt.schedule_was_active:
-                    self.stop(r["id"])
-                rt.schedule_was_active = active
+                    if mono >= rt.schedule_retry_at:
+                        err = self.start(r["id"], from_schedule=True)
+                        if err:
+                            rt.schedule_retry_at = mono + 30.0
+                        else:
+                            rt.schedule_was_active = True
+                            rt.schedule_retry_at = 0.0
+                else:
+                    if rt.schedule_was_active:
+                        self.stop(r["id"])
+                    rt.schedule_was_active = False
+                    rt.schedule_retry_at = 0.0
         if reschedule:
             self.root.after(5000, self.check_schedules)
 

@@ -742,34 +742,58 @@ function renderParams() {
   const a = animOf(); const box = $("params"); box.innerHTML = "";
   $("animAbout").textContent = a ? a.about : "";
   if (!a) return;
-  if (!a.params.length) { box.innerHTML = `<div class="note">This animation has no settings.</div>`; return; }
+  if (!a.params.length) {
+    const note = document.createElement("div"); note.className = "note";
+    note.textContent = "This animation has no settings."; box.appendChild(note); return;
+  }
   const vals = curParams();
   a.params.forEach(p => {
     const row = document.createElement("div"); row.className = "param";
     const v = vals[p.key] ?? p.default;
-    let ctl = "";
+    const lbl = document.createElement("span"); lbl.textContent = p.label;
+    let el;
     if (p.kind === "slider") {
+      el = document.createElement("input"); el.type = "range";
       const step = p.step === 1 ? 1 : (p.hi - p.lo) / 200;
-      ctl = `<input type="range" min="${p.lo}" max="${p.hi}" step="${step}" value="${v}">`;
-    } else if (p.kind === "color") ctl = `<input type="color" value="${esc(v)}">`;
-    else if (p.kind === "dropdown") ctl = `<select class="in">${p.choices.map(c => `<option${c === v ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
-    else if (p.kind === "checkbox") ctl = `<input type="checkbox" style="width:28px;height:28px"${v ? " checked" : ""}>`;
-    else ctl = `<input class="in" type="${p.secret ? "password" : "text"}" value="${esc(v)}">`;
-    const fmt = (x) => p.kind !== "slider" ? "" : (p.step === 1 ? Math.round(x) : (+x).toFixed(2));
-    row.innerHTML = `<span>${esc(p.label)}</span>${ctl}<span class="v">${fmt(v)}</span>`;
-    const el = row.querySelector("input,select");
+      const num = Number.isFinite(+v) ? +v : +p.default;
+      el.min = String(p.lo); el.max = String(p.hi); el.step = String(step); el.value = String(num);
+    } else if (p.kind === "color") {
+      el = document.createElement("input"); el.type = "color"; el.value = String(v || "#ffffff");
+    } else if (p.kind === "dropdown") {
+      el = document.createElement("select"); el.className = "in";
+      (p.choices || []).forEach(c => {
+        const opt = document.createElement("option"); opt.value = String(c); opt.textContent = String(c);
+        if (c === v) opt.selected = true;
+        el.appendChild(opt);
+      });
+    } else if (p.kind === "checkbox") {
+      el = document.createElement("input"); el.type = "checkbox";
+      el.style.width = "28px"; el.style.height = "28px"; el.checked = Boolean(v);
+    } else {
+      el = document.createElement("input"); el.className = "in";
+      el.type = p.secret ? "password" : "text"; el.value = String(v ?? "");
+    }
+    const fmt = (x) => {
+      if (p.kind !== "slider") return "";
+      const n = Number.isFinite(+x) ? +x : +p.default;
+      return p.step === 1 ? String(Math.round(n)) : n.toFixed(2);
+    };
+    const out = document.createElement("span"); out.className = "v"; out.textContent = fmt(v);
     el.addEventListener(p.kind === "text" ? "input" : (p.kind === "slider" ? "input" : "change"), () => {
       let x = p.kind === "checkbox" ? el.checked : el.value;
-      if (p.kind === "slider") { x = p.step === 1 ? Math.round(+x) : +x; row.querySelector(".v").textContent = fmt(x); }
+      if (p.kind === "slider") { x = p.step === 1 ? Math.round(+x) : +x; out.textContent = fmt(x); }
       curParams()[p.key] = x; restartPreview(250);
     });
+    row.append(lbl, el, out);
     box.appendChild(row);
   });
 }
 $("resetParams").onclick = () => { ed.anim_params[ed.animation] = {}; renderParams(); restartPreview(); };
 
 // live animation preview (a short-lived renderer on the server)
+let previewEpoch = 0;
 function stopPreview() {
+  previewEpoch++;
   clearTimeout(previewTimer); clearTimeout(previewDebounce);
   if (previewSid) { api("DELETE", "/api/preview/" + previewSid).catch(() => {}); previewSid = null; }
 }
@@ -777,20 +801,38 @@ function restartPreview(delay) {
   clearTimeout(previewDebounce);
   previewDebounce = setTimeout(async () => {
     stopPreview();
+    const epoch = previewEpoch;
     try {
       const r = await api("POST", "/api/preview", { animation: ed.animation, params: curParams(), size: $("fSize").value || "128x128",
                                                     layout: ed.layout, tri_panels: ed.tri_panels });
-      previewSid = r.id; tickPreview(r.id);
-    } catch (e) { $("animAbout").textContent = "Preview: " + e.message; }
+      if (epoch !== previewEpoch || !$("sheet").classList.contains("open")) {
+        api("DELETE", "/api/preview/" + r.id).catch(() => {});
+        return;
+      }
+      previewSid = r.id; tickPreview(r.id, epoch);
+    } catch (e) { if (epoch === previewEpoch) $("animAbout").textContent = "Preview: " + e.message; }
   }, delay || 0);
 }
-function tickPreview(sid) {
-  if (sid !== previewSid) return;
-  if (!visible()) { previewTimer = setTimeout(() => tickPreview(sid), 500); return; }
-  fetch(`/api/preview/${sid}.png`).then(r => r.status === 200 ? r.blob() : null).then(b => {
-    if (b && sid === previewSid) { const u = URL.createObjectURL(b); const img = $("animPrev");
-      img.onload = () => URL.revokeObjectURL(u); img.src = u; }
-  }).catch(() => {}).finally(() => { if (sid === previewSid) previewTimer = setTimeout(() => tickPreview(sid), 90); });
+function tickPreview(sid, epoch) {
+  if (sid !== previewSid || epoch !== previewEpoch) return;
+  if (!visible()) { previewTimer = setTimeout(() => tickPreview(sid, epoch), 500); return; }
+  fetch(`/api/preview/${sid}.png`).then(async r => {
+    if (r.status === 404) {
+      if (sid === previewSid) previewSid = null;
+      return;
+    }
+    const err = r.headers.get("X-Preview-Error");
+    if (err && sid === previewSid) $("animAbout").textContent = "Preview: " + decodeURIComponent(err);
+    if (r.status === 200) {
+      const b = await r.blob();
+      if (b && sid === previewSid && epoch === previewEpoch) {
+        const u = URL.createObjectURL(b); const img = $("animPrev");
+        img.onload = () => URL.revokeObjectURL(u); img.src = u;
+      }
+    }
+  }).catch(() => {}).finally(() => {
+    if (sid === previewSid && epoch === previewEpoch) previewTimer = setTimeout(() => tickPreview(sid, epoch), 90);
+  });
 }
 
 // folder playlist
@@ -847,7 +889,7 @@ function infoSummary() {
   const i = ed.info, bits = [];
   if (i.overlay && i.overlay !== "none") bits.push(`strip at the ${i.overlay}`);
   if (i.zip) bits.push(`weather for ${i.zip}`);
-  const cals = (i.calendars || "").split(/\s+/).filter(Boolean).length; if (cals) bits.push(`${cals} calendar${cals > 1 ? "s" : ""}`);
+  const cals = (i.calendars || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean).length; if (cals) bits.push(`${cals} calendar${cals > 1 ? "s" : ""}`);
   const sp = (i.sports || "").split(",").filter(Boolean).length; if (sp) bits.push(`${sp} sport${sp > 1 ? "s" : ""}`);
   const st = (i.stocks || "").split(/[\s,;]+/).filter(Boolean).length; if (st) bits.push(`${st} stock${st > 1 ? "s" : ""}`);
   if (i.movers) bits.push("quick lists");
@@ -869,7 +911,7 @@ function openInfo() {
                      ["show_sports", "Scores"], ["show_stocks", "Stocks"]], k => inf[k], (k, v) => inf[k] = v);
   $("ipH24").checked = inf.hour24; $("ipSecs").checked = inf.seconds;
   $("ipColors").innerHTML = [["clock_color", "Clock"], ["date_color", "Date"], ["weather_color", "Weather"], ["agenda_color", "Calendar"]]
-    .map(([k, t]) => `<label>${t}<input type="color" data-k="${k}" value="${inf[k]}"></label>`).join("");
+    .map(([k, t]) => `<label>${t}<input type="color" data-k="${k}" value="${esc(inf[k])}"></label>`).join("");
   $("ipColors").querySelectorAll("input").forEach(el => el.oninput = () => { inf[el.dataset.k] = el.value; ipChanged(); });
   $("ipZip").value = inf.zip; $("ipCountry").value = inf.country; segVal("ipUnits", inf.units);
   $("ipStocks").value = inf.stocks; $("ipMoversN").value = inf.movers_count; $("ipSpeed").value = inf.speed;
@@ -908,23 +950,33 @@ document.querySelectorAll("#infoSheet input, #infoSheet textarea, #infoSheet sel
 for (const [id, key] of [["ipUnits", "units"], ["ipAgenda", "agenda_mode"], ["ipOverlay", "overlay"]])
   $(id).onclick = (e) => { if (!e.target.dataset.v) return; inf[key] = e.target.dataset.v; segVal(id, inf[key]); ipChanged(); };
 $("ipMode").onclick = (e) => { if (!e.target.dataset.v) return; ipMode = e.target.dataset.v; segVal("ipMode", ipMode); ipPreview(); };
+let ipEpoch = 0;
 function ipStop() {
+  ipEpoch++;
   clearTimeout(ipTimer); clearTimeout(ipDebounce);
   if (ipSid) { api("DELETE", "/api/preview/" + ipSid).catch(() => {}); ipSid = null; }
 }
 async function ipPreview() {
   ipStop();
+  const epoch = ipEpoch;
   try {
     const r = await api("POST", "/api/info/preview", { info: readInfo(), size: $("fSize").value || "128x128",
                                                        layout: $("fLayout").value, mode: ipMode });
-    ipSid = r.id; ipTick(r.id);
-  } catch (e) { $("ipCap").textContent = "Preview: " + e.message; }
+    if (epoch !== ipEpoch || !$("infoSheet").classList.contains("open")) {
+      api("DELETE", "/api/preview/" + r.id).catch(() => {});
+      return;
+    }
+    ipSid = r.id; ipTick(r.id, epoch);
+  } catch (e) { if (epoch === ipEpoch) $("ipCap").textContent = "Preview: " + e.message; }
 }
-function ipTick(sid) {
-  if (sid !== ipSid) return;
-  fetch(`/api/preview/${sid}.png`).then(r => r.status === 200 ? r.blob() : null).then(b => {
-    if (b && sid === ipSid) { const u = URL.createObjectURL(b); const img = $("ipImg"); img.onload = () => URL.revokeObjectURL(u); img.src = u; }
-  }).catch(() => {}).finally(() => { if (sid === ipSid) ipTimer = setTimeout(() => ipTick(sid), 120); });
+function ipTick(sid, epoch) {
+  if (sid !== ipSid || epoch !== ipEpoch) return;
+  fetch(`/api/preview/${sid}.png`).then(r => {
+    if (r.status === 404) { if (sid === ipSid) ipSid = null; return null; }
+    return r.status === 200 ? r.blob() : null;
+  }).then(b => {
+    if (b && sid === ipSid && epoch === ipEpoch) { const u = URL.createObjectURL(b); const img = $("ipImg"); img.onload = () => URL.revokeObjectURL(u); img.src = u; }
+  }).catch(() => {}).finally(() => { if (sid === ipSid && epoch === ipEpoch) ipTimer = setTimeout(() => ipTick(sid, epoch), 120); });
 }
 document.querySelectorAll("[data-check]").forEach(b => b.onclick = async () => {
   const what = b.dataset.check, n = $("ipNote-" + what);
