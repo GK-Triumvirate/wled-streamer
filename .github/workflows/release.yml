@@ -37,7 +37,7 @@ jobs:
         shell: pwsh
         run: |
           foreach ($name in 'WLEDStreamer.exe', 'WLEDStreamerServer.exe') {
-            $archive = pyi-archive_viewer --list "dist/$name"
+            $archive = pyi-archive_viewer --brief --recursive "dist/$name"
             if ($LASTEXITCODE -ne 0) { throw "Could not inspect $name" }
             if ($archive -match 'animartrix') { throw "AnimARTrix is bundled in $name" }
             if (-not ($archive -match 'animations[\\/]scripts[\\/]')) {
