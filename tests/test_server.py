@@ -417,7 +417,7 @@ def test_api_state_exposes_live_stats_and_pacing_updates_apply_live(server_env, 
     monkeypatch.setattr(core, "wled_post_state", lambda *a, **kw: None)
 
     r = ctrl.add({
-        "name": "Hat Test", "host": "127.0.0.1", "source": "animation",
+        "name": "Test Cube", "host": "127.0.0.1", "source": "animation",
         "animation": "plasma.py", "size": "32x32", "max_fps": 20, "ddp_pace_us": 200,
     })
     assert ctrl.start(r["id"]) is None

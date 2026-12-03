@@ -25,7 +25,7 @@ Recommended: a single .exe, so the server doesn't need Python.
 3. On the server, open PowerShell as Administrator in that folder and run:
        powershell -ExecutionPolicy Bypass -File .\install_server.ps1
    Options:  -Port 8080   -Password "something"   -AllNetworks   -Uninstall
-4. It prints the address, e.g.  http://192.168.40.10:8080 . Open it on your
+4. It prints the address, e.g.  http://192.168.1.10:8080 . Open it on your
    phone, then "Add to Home Screen" for an app-style icon.
 
 What the installer does:

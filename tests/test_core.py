@@ -19,16 +19,16 @@ import wled_core as core
 # Hosts, sizes, normalization, schedules
 # --------------------------------------------------------------------------- #
 def test_http_host_and_ddp_host():
-    assert core.http_host("192.168.40.86") == "192.168.40.86"
-    assert core.http_host("192.168.40.106:8080") == "192.168.40.106:8080"
-    assert core.http_host("http://192.168.40.106:8080/") == "192.168.40.106:8080"
+    assert core.http_host("192.168.1.21") == "192.168.1.21"
+    assert core.http_host("192.168.1.24:8080") == "192.168.1.24:8080"
+    assert core.http_host("http://192.168.1.24:8080/") == "192.168.1.24:8080"
     assert core.http_host("https://panel.local:8080/api/state") == "panel.local:8080"
-    assert core.ddp_host("http://192.168.40.106:8080/") == "192.168.40.106"
-    assert core.ddp_host("192.168.40.94:8080") == "192.168.40.94"
+    assert core.ddp_host("http://192.168.1.24:8080/") == "192.168.1.24"
+    assert core.ddp_host("192.168.1.23:8080") == "192.168.1.23"
     with pytest.raises(ValueError):
-        core.http_host("user@192.168.40.86")
+        core.http_host("user@192.168.1.21")
     with pytest.raises(ValueError):
-        core.http_host("192.168.40.86 bad")
+        core.http_host("192.168.1.21 bad")
 
 
 def test_parse_size():
@@ -42,13 +42,13 @@ def test_parse_size():
 
 def test_normalize_receiver():
     r = core.normalize_receiver({
-        "host": "http://192.168.40.106:8080/",
+        "host": "http://192.168.1.24:8080/",
         "brightness": 250,
         "source": "bluesky",
         "device": "moonlight",
         "layout": "triumvirate",
     }, index=2)
-    assert r["host"] == "192.168.40.106:8080"
+    assert r["host"] == "192.168.1.24:8080"
     assert r["brightness"] == 100
     assert r["source"] == "info"
     assert r["name"] == "Receiver 3"
@@ -171,11 +171,11 @@ def test_ml_switch_restores_dark_device_without_turning_on_fallback(monkeypatch)
     monkeypatch.setattr(core, "ml_layers", fake_layers)
     monkeypatch.setattr(core, "_ml_request", fake_request)
 
-    core.ml_switch_to_stream("http://192.168.40.94:8080/", "Stream", "Layer")
-    assert patches[-1][0] == "192.168.40.94:8080"
+    core.ml_switch_to_stream("http://192.168.1.23:8080/", "Stream", "Layer")
+    assert patches[-1][0] == "192.168.1.23:8080"
     assert patches[-1][2] == {"Effects": {"Layer": {"enabled": False}, "Stream": {"enabled": True}}}
 
-    core.ml_switch_to_effects("192.168.40.94:8080", "Stream", "Layer")
+    core.ml_switch_to_effects("192.168.1.23:8080", "Stream", "Layer")
     # Device was dark before streaming -> Layer must NOT be turned on.
     assert patches[-1][2] == {"Effects": {"Stream": {"enabled": False}}}
 
@@ -195,7 +195,7 @@ def test_ml_switch_skips_missing_effects_layer_and_restores_multiple_layers(monk
     monkeypatch.setattr(core, "_ml_request", fake_request)
 
     # Receiver names a non-existent "Layer": must not appear in PATCH.
-    core.ml_switch_to_stream("192.168.40.94:8080", "Stream", "Layer")
+    core.ml_switch_to_stream("192.168.1.23:8080", "Stream", "Layer")
     assert "Layer" not in patches[-1]["Effects"]
     assert patches[-1]["Effects"] == {
         "Plasma": {"enabled": False},
@@ -203,7 +203,7 @@ def test_ml_switch_skips_missing_effects_layer_and_restores_multiple_layers(monk
         "Stream": {"enabled": True},
     }
 
-    core.ml_switch_to_effects("192.168.40.94:8080", "Stream", "Layer")
+    core.ml_switch_to_effects("192.168.1.23:8080", "Stream", "Layer")
     assert patches[-1]["Effects"] == {
         "Stream": {"enabled": False},
         "Plasma": {"enabled": True},
@@ -217,7 +217,7 @@ def test_ml_switch_restarted_mid_stream_uses_fallback_effects_layer(monkeypatch)
     monkeypatch.setattr(core, "ml_layers", lambda host: [("Stream", True, []), ("Layer", False, [])])
     monkeypatch.setattr(core, "_ml_request", lambda host, path, body=None, method="GET", timeout=4: patches.append(body) or {})
 
-    core.ml_switch_to_effects("192.168.40.87", "Stream", "Layer")
+    core.ml_switch_to_effects("192.168.1.22", "Stream", "Layer")
     assert patches[-1]["Effects"] == {"Stream": {"enabled": False}, "Layer": {"enabled": True}}
 
 
@@ -335,7 +335,7 @@ def test_settings_roundtrip_and_corrupt_backup(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "SETTINGS_DIR", str(tmp_path))
     monkeypatch.setattr(core, "SETTINGS_FILE", str(sf))
 
-    assert core.write_settings({"receivers": [{"name": "Cube", "host": "192.168.40.87"}], "selected": 0}, raise_error=True)
+    assert core.write_settings({"receivers": [{"name": "Cube", "host": "192.168.1.22"}], "selected": 0}, raise_error=True)
     loaded = core.load_settings()
     assert len(loaded["receivers"]) == 1
     assert loaded["receivers"][0]["name"] == "Cube"
@@ -384,16 +384,16 @@ def test_ml_switch_failed_layer_read_and_midstream_restart_keep_fallback(monkeyp
     patches = []
     monkeypatch.setattr(core, "ml_layers", lambda host: None)
     monkeypatch.setattr(core, "_ml_request", lambda host, path, body=None, method="GET", timeout=4: patches.append(body) or {})
-    core.ml_switch_to_stream("192.168.40.87", "Stream", "Layer")
-    core.ml_switch_to_effects("192.168.40.87", "Stream", "Layer")
+    core.ml_switch_to_stream("192.168.1.22", "Stream", "Layer")
+    core.ml_switch_to_effects("192.168.1.22", "Stream", "Layer")
     assert patches[-1]["Effects"] == {"Stream": {"enabled": False}, "Layer": {"enabled": True}}
 
     # Case B: server restarted mid-stream (Stream is already ON, Layer OFF) -> stop must restore Layer.
     core._ml_was_on.clear()
     patches.clear()
     monkeypatch.setattr(core, "ml_layers", lambda host: [("Stream", True, []), ("Layer", False, [])])
-    core.ml_switch_to_stream("192.168.40.87", "Stream", "Layer")
-    core.ml_switch_to_effects("192.168.40.87", "Stream", "Layer")
+    core.ml_switch_to_stream("192.168.1.22", "Stream", "Layer")
+    core.ml_switch_to_effects("192.168.1.22", "Stream", "Layer")
     assert patches[-1]["Effects"] == {"Stream": {"enabled": False}, "Layer": {"enabled": True}}
 
 
