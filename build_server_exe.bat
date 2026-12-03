@@ -6,6 +6,9 @@ REM The result lands in the "dist" folder: WLEDStreamerServer.exe plus a copy of
 REM install_server.ps1, ready to copy to the server. Anything else in "dist" (such as
 REM WLEDStreamer.exe from build_exe.bat) is left alone.
 
+if exist animations\animartrix_lib.py goto :optional_pack
+if exist animations\scripts\animartrix_*.py goto :optional_pack
+
 python -m pip install --upgrade pillow opencv-python pyinstaller yt-dlp icalendar recurring-ical-events tzdata
 if errorlevel 1 goto :fail
 
@@ -20,16 +23,21 @@ if errorlevel 1 goto :fail
 
 REM put the installer next to the .exe, and tidy this build's own work folder only
 copy /y install_server.ps1 dist\ >nul
+if errorlevel 1 goto :fail
 rmdir /s /q build\server 2>nul
 echo.
 echo Done: dist\WLEDStreamerServer.exe and dist\install_server.ps1
 echo Next: copy both to the server and run the installer there.
 echo (Double-clicking the .exe also works for a quick test - it runs with no window and shows a message.)
-pause
+if /i not "%~1"=="--ci" pause
 exit /b 0
+
+:optional_pack
+echo Build from a clean source checkout to keep the optional AnimARTrix pack separate.
+goto :fail
 
 :fail
 echo.
 echo Build failed - see the messages above.
-pause
+if /i not "%~1"=="--ci" pause
 exit /b 1

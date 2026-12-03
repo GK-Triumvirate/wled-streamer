@@ -12,6 +12,12 @@ content and optional daily schedule.
 Both share one engine, `wled_core.py`. Setup, features and upgrade steps are in
 [README.txt](README.txt).
 
+## Windows downloads
+
+Download `WLEDStreamer.exe` for the desktop app or `WLEDStreamerServer.exe`
+and `install_server.ps1` for the web server from [GitHub Releases](../../releases).
+The executables run on 64-bit Windows without installing Python.
+
 ## Licence
 
 GNU GPL v3, see [LICENSE](LICENSE). Third-party parts are listed in

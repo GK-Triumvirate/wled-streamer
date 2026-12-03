@@ -1,0 +1,95 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Build desktop executable
+        shell: cmd
+        run: call build_exe.bat --ci
+
+      - name: Build server executable
+        shell: cmd
+        run: call build_server_exe.bat --ci
+
+      - name: Verify packaged assets
+        shell: pwsh
+        run: |
+          foreach ($name in 'WLEDStreamer.exe', 'WLEDStreamerServer.exe') {
+            $archive = pyi-archive_viewer --list "dist/$name"
+            if ($LASTEXITCODE -ne 0) { throw "Could not inspect $name" }
+            if ($archive -match 'animartrix') { throw "AnimARTrix is bundled in $name" }
+            if (-not ($archive -match 'animations[\\/]scripts[\\/]')) {
+              throw "Bundled animations are missing from $name"
+            }
+            if ($name -eq 'WLEDStreamerServer.exe' -and -not ($archive -match 'web[\\/]index\.html')) {
+              throw 'The server web interface is missing'
+            }
+          }
+          if (-not (Test-Path -LiteralPath dist/install_server.ps1 -PathType Leaf)) {
+            throw 'The server installer is missing'
+          }
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-release-assets
+          if-no-files-found: error
+          path: |
+            dist/WLEDStreamer.exe
+            dist/WLEDStreamerServer.exe
+            dist/install_server.ps1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-release-assets
+          path: dist
+
+      - name: Publish release with Windows downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          assets=(dist/WLEDStreamer.exe dist/WLEDStreamerServer.exe dist/install_server.ps1)
+          if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == true ]]; then
+              gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+              gh release edit "$RELEASE_TAG" --draft=false
+            else
+              gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > release-assets.txt
+              for asset in "${assets[@]}"; do
+                grep -Fxq "${asset##*/}" release-assets.txt
+              done
+            fi
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag \
+              --title "WLED Streamer $RELEASE_TAG" --notes-from-tag
+          fi
